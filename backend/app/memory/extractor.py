@@ -148,6 +148,12 @@ async def extract_and_store(conversation_text: str) -> dict:
 
         embedding = await get_embedding(fact_text)
 
+        # Generate proper label embeddings for hierarchy nodes
+        # so domain/category/trace routing works accurately
+        domain_emb = await get_embedding(domain.replace("_", " "))
+        category_emb = await get_embedding(category.replace("_", " "))
+        trace_emb = await get_embedding(trace.replace("_", " "))
+
         if op == "UPDATE":
             # Find and remove old versions using both old_fact AND new fact
             candidates_to_remove = {}
@@ -170,6 +176,9 @@ async def extract_and_store(conversation_text: str) -> dict:
                 content=fact_text,
                 embedding=embedding,
                 importance=importance,
+                domain_embedding=domain_emb,
+                category_embedding=category_emb,
+                trace_embedding=trace_emb,
             )
             updated += 1
 
@@ -189,6 +198,9 @@ async def extract_and_store(conversation_text: str) -> dict:
                 content=fact_text,
                 embedding=embedding,
                 importance=importance,
+                domain_embedding=domain_emb,
+                category_embedding=category_emb,
+                trace_embedding=trace_emb,
             )
             added += 1
 
