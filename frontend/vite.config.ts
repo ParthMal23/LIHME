@@ -9,6 +9,9 @@ export default defineConfig({
       '/chat': 'http://localhost:8000',
       '/health': 'http://localhost:8000',
       '/memories': 'http://localhost:8000',
+      '/tree': 'http://localhost:8000',
+      '/trace': 'http://localhost:8000',
+      '/prune': 'http://localhost:8000',
     },
   },
 })
