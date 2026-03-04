@@ -8,7 +8,7 @@ from pydantic import BaseModel
 
 from langchain_core.messages import HumanMessage, AIMessage
 
-from app.memory.database import init_db, get_memory_count, get_tree_stats
+from app.memory.database import init_db, get_memory_count, get_tree_stats, rebuild_internal_nodes
 from app.memory.extractor import extract_and_store
 from app.memory.pruner import run_maintenance
 from app.memory.tracer import trace_retrieval
@@ -25,6 +25,8 @@ MAINTENANCE_INTERVAL = 600
 async def lifespan(app: FastAPI):
     global _extraction_queue
     init_db()
+    if get_memory_count() > 0:
+        await rebuild_internal_nodes()
     app.state.graph = build_graph()
     _extraction_queue = asyncio.Queue()
     extraction_task = asyncio.create_task(_extraction_worker())

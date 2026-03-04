@@ -74,7 +74,7 @@ def scored_search_all_episodes(query_embedding: list[float], top_k: int = 5) -> 
     """Vector search across all episodes, re-ranked by composite score."""
     conn = get_connection()
     # Fetch more candidates than needed so re-ranking has room
-    fetch_k = min(top_k * 5, 50)
+    fetch_k = min(max(top_k * 10, 50), 200)
     rows = conn.execute(
         """
         SELECT n.id, n.content, n.importance, n.created_at, n.last_accessed, v.distance
@@ -133,7 +133,7 @@ def scored_search_within_subtree(
         conn.close()
         return []
 
-    fetch_k = min(top_k * 5, 50)
+    fetch_k = min(max(top_k * 20, 100), 250)
     rows = conn.execute(
         """
         SELECT n.id, n.content, n.importance, n.created_at, n.last_accessed, v.distance

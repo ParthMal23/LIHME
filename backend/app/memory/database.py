@@ -122,6 +122,35 @@ def update_node_content(node_id: int, content: str, embedding: list[float], summ
     conn.close()
 
 
+def update_node_representation(
+    node_id: int,
+    content: str,
+    embedding: list[float],
+    summary: str = "",
+    touch_accessed: bool = False,
+) -> None:
+    """Update a node's text representation and vector embedding."""
+    conn = get_connection()
+    if touch_accessed:
+        conn.execute(
+            "UPDATE nodes SET content = ?, summary = ?, last_accessed = CURRENT_TIMESTAMP WHERE id = ?",
+            (content, summary, node_id),
+        )
+    else:
+        conn.execute(
+            "UPDATE nodes SET content = ?, summary = ? WHERE id = ?",
+            (content, summary, node_id),
+        )
+
+    conn.execute("DELETE FROM node_vectors WHERE id = ?", (node_id,))
+    conn.execute(
+        "INSERT INTO node_vectors (id, embedding) VALUES (?, ?)",
+        (node_id, _serialize_vector(embedding)),
+    )
+    conn.commit()
+    conn.close()
+
+
 def get_children(parent_id: int, layer: str | None = None) -> list[dict]:
     """Get all child nodes of a parent, optionally filtered by layer."""
     conn = get_connection()
@@ -137,6 +166,30 @@ def get_children(parent_id: int, layer: str | None = None) -> list[dict]:
         ).fetchall()
     conn.close()
     return [dict(r) for r in rows]
+
+
+def get_node(node_id: int) -> dict | None:
+    """Fetch a node by ID."""
+    conn = get_connection()
+    row = conn.execute("SELECT * FROM nodes WHERE id = ?", (node_id,)).fetchone()
+    conn.close()
+    return dict(row) if row else None
+
+
+def get_ancestor_ids(node_id: int) -> list[int]:
+    """Return ancestor IDs from parent upwards."""
+    conn = get_connection()
+    ancestors = []
+    current = node_id
+    while True:
+        row = conn.execute("SELECT parent_id FROM nodes WHERE id = ?", (current,)).fetchone()
+        if not row or row["parent_id"] is None:
+            break
+        parent_id = row["parent_id"]
+        ancestors.append(parent_id)
+        current = parent_id
+    conn.close()
+    return ancestors
 
 
 def get_domains() -> list[dict]:
@@ -195,6 +248,74 @@ def insert_episode(
     # Episode (leaf)
     episode_id = create_node(LAYER_EPISODE, trace_label, content, embedding, importance=importance, parent_id=trace_id)
     return episode_id
+
+
+def _summarize_node_from_children(node: dict, children: list[dict]) -> str:
+    """Build a deterministic summary from child nodes for routing."""
+    snippets = []
+    for child in children[:8]:
+        if child["layer"] == LAYER_EPISODE:
+            text = child["content"].strip()
+        else:
+            text = (child.get("summary") or child["label"]).strip()
+        if text and text not in snippets:
+            snippets.append(text[:160])
+
+    if not snippets:
+        return node["label"]
+
+    prefix = f"{node['label']}: "
+    summary = prefix + " | ".join(snippets)
+    return summary[:1200]
+
+
+async def refresh_internal_node(node_id: int) -> None:
+    """Rebuild an internal node's summary and embedding from its children."""
+    from app.core.embeddings import get_embedding
+
+    node = get_node(node_id)
+    if not node or node["layer"] == LAYER_EPISODE:
+        return
+
+    children = get_children(node_id)
+    summary = _summarize_node_from_children(node, children)
+    routing_text = f"{node['label']}. {summary}" if summary != node["label"] else node["label"]
+    embedding = await get_embedding(routing_text)
+    update_node_representation(
+        node_id=node_id,
+        content=node["label"],
+        embedding=embedding,
+        summary=summary,
+        touch_accessed=False,
+    )
+
+
+async def refresh_ancestor_chain(node_id: int) -> None:
+    """Refresh internal ancestor nodes bottom-up after an insertion."""
+    ancestors = get_ancestor_ids(node_id)
+    for ancestor_id in ancestors:
+        await refresh_internal_node(ancestor_id)
+
+
+async def rebuild_internal_nodes() -> None:
+    """Recompute summaries and embeddings for all internal nodes."""
+    conn = get_connection()
+    rows = conn.execute(
+        """
+        SELECT id
+        FROM nodes
+        WHERE layer IN ('trace', 'category', 'domain')
+        ORDER BY CASE layer
+            WHEN 'trace' THEN 1
+            WHEN 'category' THEN 2
+            WHEN 'domain' THEN 3
+        END, id
+        """
+    ).fetchall()
+    conn.close()
+
+    for row in rows:
+        await refresh_internal_node(row["id"])
 
 
 # ---------------------------------------------------------------------------

@@ -9,6 +9,7 @@ from app.memory.database import (
     search_all_episodes,
     remove_memory,
     get_memory_count,
+    refresh_ancestor_chain,
 )
 
 logger = logging.getLogger(__name__)
@@ -169,7 +170,7 @@ async def extract_and_store(conversation_text: str) -> dict:
                 logger.info("Removing outdated memory id=%d: %s", mem["id"], mem["content"])
                 remove_memory(mem["id"])
 
-            insert_episode(
+            episode_id = insert_episode(
                 domain_label=domain,
                 category_label=category,
                 trace_label=trace,
@@ -180,6 +181,7 @@ async def extract_and_store(conversation_text: str) -> dict:
                 category_embedding=category_emb,
                 trace_embedding=trace_emb,
             )
+            await refresh_ancestor_chain(episode_id)
             updated += 1
 
         elif op == "ADD":
@@ -191,7 +193,7 @@ async def extract_and_store(conversation_text: str) -> dict:
                     skipped += 1
                     continue
 
-            insert_episode(
+            episode_id = insert_episode(
                 domain_label=domain,
                 category_label=category,
                 trace_label=trace,
@@ -202,6 +204,7 @@ async def extract_and_store(conversation_text: str) -> dict:
                 category_embedding=category_emb,
                 trace_embedding=trace_emb,
             )
+            await refresh_ancestor_chain(episode_id)
             added += 1
 
     result = {"added": added, "updated": updated, "skipped": skipped}
