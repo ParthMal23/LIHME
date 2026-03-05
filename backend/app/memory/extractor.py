@@ -1,18 +1,38 @@
 import json
-import re
 import logging
+import re
+
 import httpx
-from app.core.config import OLLAMA_BASE_URL, CHAT_MODEL
+
+from app.core.config import CHAT_MODEL, OLLAMA_BASE_URL
 from app.core.embeddings import get_embedding
 from app.memory.database import (
-    insert_episode,
-    search_all_episodes,
-    remove_memory,
+    find_node,
+    get_children,
+    get_domains,
     get_memory_count,
+    insert_episode,
     refresh_ancestor_chain,
+    remove_memory,
+    search_all_episodes,
+    search_within_subtree,
 )
 
 logger = logging.getLogger(__name__)
+
+FAMILY_ENTITIES = {
+    "mother",
+    "mom",
+    "father",
+    "dad",
+    "sister",
+    "brother",
+    "wife",
+    "husband",
+    "son",
+    "daughter",
+    "pet",
+}
 
 EXTRACTION_PROMPT = """You are a background memory manager. Analyze the conversation below and extract personal facts about the user that should be remembered across sessions.
 
@@ -24,15 +44,20 @@ For each fact, output a JSON array of objects with these fields:
 - "domain": One of: "identity", "health", "education", "work", "preferences", "relationships", "lifestyle", "other"
 - "category": A short subcategory label within the domain. Examples: "name", "allergy", "university", "job_title", "food", "sports", "pet", "hobby", "family"
 - "trace": A specific topic thread. Examples: "sports_preference", "food_preference", "current_job", "pet_info"
+- "entity": Optional stable object/person/institution/project the fact is about. Examples: "northbridge_university", "mother", "infosys", "bruno"
+- "attribute": Optional specific property of the entity or topic. Examples: "cgpa", "profession", "tech_stack", "birth_date"
+- "path_candidates": Optional list of 1-3 candidate paths from broad to specific. Each path is a list of short labels.
 
 Rules:
 - Extract ALL personal facts, not just the most recent message.
 - If the user corrects a previous fact (e.g., "actually my name is X"), that is an UPDATE.
+- Prefer stable reusable structure. Reuse canonical domains and avoid inventing synonyms when a common label already fits.
+- Keep candidate paths short but meaningful. Example: ["education", "university", "northbridge_university", "academics", "cgpa"]
 - If there is nothing personal to extract, return: [{"operation": "NOOP"}]
 - Output ONLY the JSON array. No markdown, no explanation.
 
 Example output:
-[{"operation": "ADD", "fact": "The user's name is Aarav Mehta", "importance": 1.0, "domain": "identity", "category": "name", "trace": "full_name"}, {"operation": "ADD", "fact": "The user is allergic to peanuts", "importance": 1.0, "domain": "health", "category": "allergy", "trace": "food_allergy"}]
+[{"operation": "ADD", "fact": "The user's name is Aarav Mehta", "importance": 1.0, "domain": "identity", "category": "name", "trace": "full_name", "entity": "user", "attribute": "full_name", "path_candidates": [["identity", "personal", "full_name"]]}, {"operation": "ADD", "fact": "The user is allergic to peanuts", "importance": 1.0, "domain": "health", "category": "allergy", "trace": "food_allergy", "entity": "peanuts", "attribute": "allergy", "path_candidates": [["health", "allergy", "peanuts"]]}]
 
 Conversation:
 """
@@ -49,7 +74,7 @@ async def _call_ollama(prompt: str) -> str:
                 "stream": False,
                 "options": {"temperature": 0.1},
             },
-            timeout=180.0,
+            timeout=300.0,
         )
         response.raise_for_status()
         return response.json()["response"]
@@ -68,7 +93,7 @@ def _parse_json_strict(text: str) -> list[dict] | None:
 
 def _parse_json_regex(text: str) -> list[dict] | None:
     """Layer 2: Extract JSON array via regex."""
-    match = re.search(r'\[[\s\S]*\]', text)
+    match = re.search(r"\[[\s\S]*\]", text)
     if match:
         try:
             result = json.loads(match.group())
@@ -94,12 +119,11 @@ async def _parse_with_retry(conversation_text: str) -> list[dict]:
     if parsed is not None:
         return parsed
 
-    # Layer 3: Simplified retry
     simple_prompt = (
         "Extract personal facts from this conversation as a JSON array. "
         "Each object needs: operation (ADD/UPDATE/NOOP), fact (full sentence), "
-        "importance (0-1), domain, category, trace. "
-        "Output ONLY valid JSON.\n\n" + conversation_text
+        "importance (0-1), domain, category, trace, optional entity, optional attribute, "
+        "optional path_candidates. Output ONLY valid JSON.\n\n" + conversation_text
     )
     raw2 = await _call_ollama(simple_prompt)
     logger.info("Extractor retry output: %s", raw2[:300])
@@ -112,7 +136,6 @@ async def _parse_with_retry(conversation_text: str) -> list[dict]:
     if parsed is not None:
         return parsed
 
-    # Layer 4: NOOP fallback
     logger.warning("All extraction layers failed. Falling back to NOOP.")
     return [{"operation": "NOOP"}]
 
@@ -122,11 +145,157 @@ def _normalize_label(label: str) -> str:
     return label.strip().lower().replace(" ", "_").replace("-", "_")
 
 
-async def extract_and_store(conversation_text: str) -> dict:
-    """Extract facts from conversation and persist to H-MEM tree.
+def _normalize_path_candidates(raw_paths) -> list[list[str]]:
+    """Normalize path candidate labels into canonical token lists."""
+    if not isinstance(raw_paths, list):
+        return []
 
-    Returns a summary of operations performed.
-    """
+    normalized = []
+    for path in raw_paths:
+        if not isinstance(path, list):
+            continue
+        labels = [_normalize_label(str(part)) for part in path if str(part).strip()]
+        if labels:
+            normalized.append(labels)
+    return normalized[:3]
+
+
+def _candidate_labels(*groups) -> list[str]:
+    """Flatten candidate label groups while preserving order and uniqueness."""
+    seen = set()
+    labels = []
+    for group in groups:
+        if not group:
+            continue
+        values = group if isinstance(group, list) else [group]
+        for value in values:
+            if not value:
+                continue
+            label = _normalize_label(str(value))
+            if label and label not in seen:
+                seen.add(label)
+                labels.append(label)
+    return labels
+
+
+def _path_segments(paths: list[list[str]], index: int) -> list[str]:
+    """Extract candidate labels at a specific path depth."""
+    return [path[index] for path in paths if len(path) > index]
+
+
+def _lexical_similarity(a: str, b: str) -> float:
+    """Simple lexical similarity for path reuse without extra model calls."""
+    a_tokens = set(a.split("_"))
+    b_tokens = set(b.split("_"))
+    if not a_tokens or not b_tokens:
+        return 0.0
+    return len(a_tokens & b_tokens) / max(len(a_tokens), len(b_tokens))
+
+
+def _resolve_best_existing_child(children: list[dict], candidates: list[str]) -> dict | None:
+    """Reuse an existing child node if one of the candidates matches closely."""
+    if not children or not candidates:
+        return None
+
+    child_map = {child["label"]: child for child in children}
+    for candidate in candidates:
+        if candidate in child_map:
+            return child_map[candidate]
+
+    best_child = None
+    best_score = 0.0
+    for candidate in candidates:
+        for child in children:
+            score = _lexical_similarity(candidate, child["label"])
+            if score > best_score:
+                best_score = score
+                best_child = child
+
+    return best_child if best_score >= 0.6 else None
+
+
+def _resolve_labels(entry: dict) -> tuple[str, str, str]:
+    """Resolve structured insertion hints into the current 3-level hierarchy."""
+    path_candidates = _normalize_path_candidates(entry.get("path_candidates"))
+
+    domain_options = _candidate_labels(entry.get("domain", "other"), _path_segments(path_candidates, 0))
+    existing_domains = {node["label"] for node in get_domains()}
+    domain = next((option for option in domain_options if option in existing_domains), None)
+    if not domain:
+        domain = domain_options[0] if domain_options else "other"
+
+    entity_label = _normalize_label(str(entry.get("entity", ""))) if entry.get("entity") else ""
+    attribute_label = _normalize_label(str(entry.get("attribute", ""))) if entry.get("attribute") else ""
+
+    domain_node = find_node("domain", domain)
+    domain_children = get_children(domain_node["id"], "category") if domain_node else []
+    category_candidates = _candidate_labels(
+        entry.get("category"),
+        _path_segments(path_candidates, 1),
+        entry.get("entity"),
+        entry.get("attribute"),
+    )
+    if not category_candidates:
+        category_candidates = ["general"]
+    matched_category = _resolve_best_existing_child(domain_children, category_candidates)
+    category = matched_category["label"] if matched_category else category_candidates[0]
+
+    if domain == "relationships" and entity_label in FAMILY_ENTITIES:
+        category = "family"
+
+    category_node = find_node("category", category, parent_id=domain_node["id"]) if domain_node else None
+    trace_children = get_children(category_node["id"], "trace") if category_node else []
+    trace_candidates = _candidate_labels(
+        entry.get("trace"),
+        _path_segments(path_candidates, 2),
+        _path_segments(path_candidates, 3),
+        entry.get("entity"),
+        entry.get("attribute"),
+    )
+    if not trace_candidates:
+        flat_segments = [segment for path in path_candidates for segment in path[1:]]
+        trace_candidates = _candidate_labels(flat_segments[-2:] if flat_segments else [])
+    if not trace_candidates:
+        trace_candidates = ["misc"]
+
+    if domain == "relationships" and category == "family" and entity_label in FAMILY_ENTITIES:
+        trace_candidates = _candidate_labels(entity_label, trace_candidates, attribute_label)
+
+    matched_trace = _resolve_best_existing_child(trace_children, trace_candidates)
+    trace = matched_trace["label"] if matched_trace else trace_candidates[0]
+
+    return domain, category, trace
+
+
+def _find_resolved_trace(domain: str, category: str, trace: str) -> dict | None:
+    """Get the resolved trace node if it exists."""
+    domain_node = find_node("domain", domain)
+    if not domain_node:
+        return None
+    category_node = find_node("category", category, parent_id=domain_node["id"])
+    if not category_node:
+        return None
+    return find_node("trace", trace, parent_id=category_node["id"])
+
+
+def _search_existing_for_entry(
+    embedding: list[float],
+    domain: str,
+    category: str,
+    trace: str,
+    top_k: int = 3,
+) -> list[dict]:
+    """Search likely matching memories inside the resolved subtree first."""
+    trace_node = _find_resolved_trace(domain, category, trace)
+    if trace_node:
+        results = search_within_subtree(trace_node["id"], embedding, top_k=top_k)
+        if results:
+            return results
+    return search_all_episodes(embedding, top_k=top_k)
+
+
+async def extract_and_store(conversation_text: str) -> dict:
+    """Extract facts from conversation and persist to H-MEM tree."""
     facts = await _parse_with_retry(conversation_text)
 
     added = 0
@@ -142,30 +311,24 @@ async def extract_and_store(conversation_text: str) -> dict:
             skipped += 1
             continue
 
-        # Extract hierarchy labels with fallbacks
-        domain = _normalize_label(entry.get("domain", "other"))
-        category = _normalize_label(entry.get("category", "general"))
-        trace = _normalize_label(entry.get("trace", "misc"))
-
+        domain, category, trace = _resolve_labels(entry)
         embedding = await get_embedding(fact_text)
 
-        # Generate proper label embeddings for hierarchy nodes
-        # so domain/category/trace routing works accurately
         domain_emb = await get_embedding(domain.replace("_", " "))
         category_emb = await get_embedding(category.replace("_", " "))
         trace_emb = await get_embedding(trace.replace("_", " "))
 
         if op == "UPDATE":
-            # Find and remove old versions using both old_fact AND new fact
             candidates_to_remove = {}
             for search_text in [entry.get("old_fact", ""), fact_text]:
                 if not search_text:
                     continue
                 search_emb = await get_embedding(search_text)
-                existing = search_all_episodes(search_emb, top_k=3)
+                existing = _search_existing_for_entry(search_emb, domain, category, trace, top_k=3)
                 for mem in existing:
                     if mem["distance"] < 0.6:
                         candidates_to_remove[mem["id"]] = mem
+
             for mem in candidates_to_remove.values():
                 logger.info("Removing outdated memory id=%d: %s", mem["id"], mem["content"])
                 remove_memory(mem["id"])
@@ -185,9 +348,8 @@ async def extract_and_store(conversation_text: str) -> dict:
             updated += 1
 
         elif op == "ADD":
-            # Check for near-duplicates before adding
             if get_memory_count() > 0:
-                existing = search_all_episodes(embedding, top_k=1)
+                existing = _search_existing_for_entry(embedding, domain, category, trace, top_k=2)
                 if existing and existing[0]["distance"] < 0.5:
                     logger.info("Skipping near-duplicate: %s", fact_text)
                     skipped += 1

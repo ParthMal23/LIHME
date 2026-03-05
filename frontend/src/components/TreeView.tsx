@@ -21,31 +21,50 @@ interface TreeStats {
   episode?: number
 }
 
-export function TreeView() {
-  const [nodes, setNodes, onNodesChange] = useNodesState([])
-  const [edges, setEdges, onEdgesChange] = useEdgesState([])
+interface TreeViewProps {
+  refreshKey?: number
+}
+
+type HMemNodeData = {
+  label: string
+  layer: string
+  fullContent: string
+  importance: number
+  color: string
+  nodeId: number
+  highlighted?: boolean
+}
+
+export function TreeView({ refreshKey = 0 }: TreeViewProps) {
+  const [nodes, setNodes, onNodesChange] = useNodesState<Node<HMemNodeData>>([])
+  const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([])
   const [stats, setStats] = useState<TreeStats>({})
   const [loading, setLoading] = useState(true)
+  const [refreshing, setRefreshing] = useState(false)
+  const [lastUpdated, setLastUpdated] = useState<string | null>(null)
   const [highlightedIds, setHighlightedIds] = useState<Set<string>>(new Set())
 
   const fetchTree = useCallback(async () => {
-    setLoading(true)
+    setLoading(prev => prev || nodes.length === 0)
+    setRefreshing(true)
     try {
-      const res = await fetch('/tree')
+      const res = await fetch(`/tree?t=${Date.now()}`, { cache: 'no-store' })
       const data = await res.json()
       setNodes(data.nodes)
       setEdges(data.edges)
       setStats(data.stats)
+      setLastUpdated(new Date().toLocaleTimeString())
     } catch (err) {
       console.error('Failed to fetch tree:', err)
     } finally {
       setLoading(false)
+      setRefreshing(false)
     }
-  }, [setNodes, setEdges])
+  }, [nodes.length, setNodes, setEdges])
 
   useEffect(() => {
     fetchTree()
-  }, [fetchTree])
+  }, [fetchTree, refreshKey])
 
   // Update node highlighting when highlightedIds changes
   useEffect(() => {
@@ -89,7 +108,7 @@ export function TreeView() {
       {/* Tree panel */}
       <div className="flex-1 relative">
         {/* Stats bar */}
-        <div className="absolute top-3 left-3 z-10 flex gap-2">
+        <div className="absolute top-3 left-3 z-10 flex flex-wrap items-center gap-2">
           {Object.entries(stats).map(([layer, count]) => (
             <div
               key={layer}
@@ -101,10 +120,16 @@ export function TreeView() {
           ))}
           <button
             onClick={fetchTree}
+            disabled={refreshing}
             className="bg-zinc-900/90 border border-zinc-700 rounded-lg px-3 py-1.5 text-xs text-zinc-400 hover:text-zinc-100 hover:border-zinc-500 transition-colors"
           >
-            Refresh
+            {refreshing ? 'Refreshing...' : 'Refresh Tree'}
           </button>
+          {lastUpdated && (
+            <div className="bg-zinc-900/90 border border-zinc-700 rounded-lg px-3 py-1.5 text-xs text-zinc-500">
+              Updated {lastUpdated}
+            </div>
+          )}
         </div>
 
         {loading ? (

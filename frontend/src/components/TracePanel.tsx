@@ -6,11 +6,13 @@ interface TraceStep {
   detail?: string
   count?: number
   domains?: { id: number; label: string }[]
-  candidates?: { id: number; label: string; distance: number }[]
-  selected?: { id: number; label: string; distance: number }[]
+  candidates?: { id: number; label: string; distance: number; relevance?: number }[]
+  selected?: { id: number; label: string; distance: number; relevance?: number }[]
   threshold?: number
   domain_id?: number
   domain_label?: string
+  category_id?: number
+  trace_id?: number
   episodes_in_subtree?: number
   hits?: TraceResult[]
   results?: TraceResult[]

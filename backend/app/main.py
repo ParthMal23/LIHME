@@ -10,6 +10,7 @@ from langchain_core.messages import HumanMessage, AIMessage
 
 from app.memory.database import init_db, get_memory_count, get_tree_stats, rebuild_internal_nodes
 from app.memory.extractor import extract_and_store
+from app.memory.gate import classify_memory_worthiness
 from app.memory.pruner import run_maintenance
 from app.memory.tracer import trace_retrieval
 from app.agent.graph import build_graph
@@ -68,10 +69,28 @@ async def _extraction_worker():
     """Process extraction jobs one at a time, in order."""
     global _extraction_queue
     while True:
-        conversation_text = await _extraction_queue.get()
+        job = await _extraction_queue.get()
         try:
-            logger.info("Extraction worker processing (%d chars)", len(conversation_text))
-            result = await extract_and_store(conversation_text)
+            latest_user_message = job["latest_user_message"]
+            decision = await classify_memory_worthiness(latest_user_message)
+            logger.info(
+                "Memory gate session=%s decision=%s source=%s reason=%s message=%r",
+                job["session_id"],
+                decision["decision"],
+                decision["source"],
+                decision["reason"],
+                latest_user_message[:200],
+            )
+            if decision["decision"] != "save":
+                continue
+
+            extraction_input = (
+                f"User: {job['latest_user_message']}"
+                if decision["source"] == "rule"
+                else job["conversation_text"]
+            )
+            logger.info("Extraction worker processing (%d chars)", len(extraction_input))
+            result = await extract_and_store(extraction_input)
             logger.info("Background extraction done: %s", result)
         except Exception:
             logger.exception("Background extraction failed")
@@ -124,8 +143,13 @@ async def chat(request: ChatRequest):
 
     # Queue extraction — processed one at a time to prevent race conditions
     conversation_text = _format_conversation_for_extraction(updated_messages)
+    job = {
+        "session_id": request.session_id,
+        "latest_user_message": request.message,
+        "conversation_text": conversation_text,
+    }
     logger.info("Queuing extraction for session %s (queue size: %d)", request.session_id, _extraction_queue.qsize())
-    await _extraction_queue.put(conversation_text)
+    await _extraction_queue.put(job)
 
     return ChatResponse(
         reply=ai_reply,

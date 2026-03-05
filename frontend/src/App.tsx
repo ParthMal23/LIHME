@@ -17,6 +17,7 @@ function App() {
   const [input, setInput] = useState('')
   const [loading, setLoading] = useState(false)
   const [memoryCount, setMemoryCount] = useState(0)
+  const [treeRefreshKey, setTreeRefreshKey] = useState(0)
   const [sessionId, setSessionId] = useState(generateSessionId)
   const [activeTab, setActiveTab] = useState<Tab>('chat')
   const messagesEndRef = useRef<HTMLDivElement>(null)
@@ -50,6 +51,7 @@ function App() {
       const assistantMsg: Message = { role: 'assistant', content: data.reply }
       setMessages(prev => [...prev, assistantMsg])
       setMemoryCount(data.memories_used)
+      setTreeRefreshKey(prev => prev + 1)
     } catch {
       setMessages(prev => [
         ...prev,
@@ -181,7 +183,7 @@ function App() {
         </div>
       ) : (
         <div className="flex-1 overflow-hidden">
-          <TreeView />
+          <TreeView refreshKey={treeRefreshKey} />
         </div>
       )}
     </div>
