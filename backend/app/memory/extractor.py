@@ -34,6 +34,53 @@ FAMILY_ENTITIES = {
     "pet",
 }
 
+ENTITY_ALIASES = {
+    "mom": "mother",
+    "mother": "mother",
+    "dad": "father",
+    "father": "father",
+    "sis": "sister",
+    "bro": "brother",
+}
+
+ATTRIBUTE_ALIASES = {
+    "job": "profession",
+    "job_title": "profession",
+    "work": "profession",
+    "company_name": "company",
+    "college": "university",
+    "full_name": "name",
+}
+
+SINGLE_VALUED_ATTRIBUTES = {
+    "name",
+    "age",
+    "profession",
+    "company",
+    "university",
+    "school",
+    "cgpa",
+    "gpa",
+    "birthday",
+    "birth_date",
+    "birth_year",
+    "current_job",
+}
+
+ATTRIBUTE_HINTS = {
+    "name": (" name ", " named ", "'s name", "called "),
+    "age": (" years old", " age ",),
+    "profession": (" works as ", " is a ", " profession ", " job "),
+    "company": (" works at ", " company ", " at "),
+    "university": (" university ", " studies at ", " study at "),
+    "school": (" school ",),
+    "cgpa": (" cgpa ", " gpa ", " out of "),
+    "gpa": (" gpa ", " cgpa "),
+    "birthday": (" birthday ", " born on "),
+    "birth_date": (" birthday ", " born on "),
+    "birth_year": (" born in ",),
+}
+
 EXTRACTION_PROMPT = """You are a background memory manager. Analyze the conversation below and extract personal facts about the user that should be remembered across sessions.
 
 For each fact, output a JSON array of objects with these fields:
@@ -145,6 +192,21 @@ def _normalize_label(label: str) -> str:
     return label.strip().lower().replace(" ", "_").replace("-", "_")
 
 
+def _canonicalize_entity(label: str) -> str:
+    """Map entity aliases into stable canonical labels."""
+    normalized = _normalize_label(label)
+    normalized = re.sub(r"^(the_)?user'?s_", "", normalized)
+    normalized = re.sub(r"_name$", "", normalized)
+    normalized = normalized.replace("father's", "father").replace("mother's", "mother")
+    return ENTITY_ALIASES.get(normalized, normalized)
+
+
+def _canonicalize_attribute(label: str) -> str:
+    """Map attribute aliases into stable canonical labels."""
+    normalized = _normalize_label(label)
+    return ATTRIBUTE_ALIASES.get(normalized, normalized)
+
+
 def _normalize_path_candidates(raw_paths) -> list[list[str]]:
     """Normalize path candidate labels into canonical token lists."""
     if not isinstance(raw_paths, list):
@@ -224,15 +286,17 @@ def _resolve_labels(entry: dict) -> tuple[str, str, str]:
     if not domain:
         domain = domain_options[0] if domain_options else "other"
 
-    entity_label = _normalize_label(str(entry.get("entity", ""))) if entry.get("entity") else ""
-    attribute_label = _normalize_label(str(entry.get("attribute", ""))) if entry.get("attribute") else ""
+    entity_label = _canonicalize_entity(str(entry.get("entity", ""))) if entry.get("entity") else ""
+    attribute_label = _canonicalize_attribute(str(entry.get("attribute", ""))) if entry.get("attribute") else ""
+
+    if entity_label in FAMILY_ENTITIES:
+        domain = "relationships"
 
     domain_node = find_node("domain", domain)
     domain_children = get_children(domain_node["id"], "category") if domain_node else []
     category_candidates = _candidate_labels(
         entry.get("category"),
         _path_segments(path_candidates, 1),
-        entry.get("entity"),
         entry.get("attribute"),
     )
     if not category_candidates:
@@ -240,26 +304,21 @@ def _resolve_labels(entry: dict) -> tuple[str, str, str]:
     matched_category = _resolve_best_existing_child(domain_children, category_candidates)
     category = matched_category["label"] if matched_category else category_candidates[0]
 
-    if domain == "relationships" and entity_label in FAMILY_ENTITIES:
+    if entity_label in FAMILY_ENTITIES:
         category = "family"
 
     category_node = find_node("category", category, parent_id=domain_node["id"]) if domain_node else None
     trace_children = get_children(category_node["id"], "trace") if category_node else []
-    trace_candidates = _candidate_labels(
-        entry.get("trace"),
-        _path_segments(path_candidates, 2),
-        _path_segments(path_candidates, 3),
-        entry.get("entity"),
-        entry.get("attribute"),
-    )
+    path_entity = _candidate_labels(_path_segments(path_candidates, 2), _path_segments(path_candidates, 3))
+    trace_candidates = _candidate_labels(entry.get("trace"), path_entity, attribute_label)
     if not trace_candidates:
         flat_segments = [segment for path in path_candidates for segment in path[1:]]
         trace_candidates = _candidate_labels(flat_segments[-2:] if flat_segments else [])
     if not trace_candidates:
         trace_candidates = ["misc"]
 
-    if domain == "relationships" and category == "family" and entity_label in FAMILY_ENTITIES:
-        trace_candidates = _candidate_labels(entity_label, trace_candidates, attribute_label)
+    if entity_label:
+        trace_candidates = _candidate_labels(entity_label, trace_candidates)
 
     matched_trace = _resolve_best_existing_child(trace_children, trace_candidates)
     trace = matched_trace["label"] if matched_trace else trace_candidates[0]
@@ -294,6 +353,31 @@ def _search_existing_for_entry(
     return search_all_episodes(embedding, top_k=top_k)
 
 
+def _attribute_matches_episode(content: str, attribute: str) -> bool:
+    """Detect whether an episode likely stores a given attribute."""
+    if not attribute:
+        return False
+
+    normalized = f" {_normalize_label(content).replace('_', ' ')} "
+    direct = attribute.replace("_", " ")
+    if f" {direct} " in normalized:
+        return True
+
+    for hint in ATTRIBUTE_HINTS.get(attribute, ()):
+        if hint in normalized:
+            return True
+    return False
+
+
+def _find_attribute_matches(trace_node: dict | None, attribute: str) -> list[dict]:
+    """Find likely single-valued attribute memories under the resolved trace."""
+    if not trace_node or not attribute:
+        return []
+
+    episodes = get_children(trace_node["id"], "episode")
+    return [episode for episode in episodes if _attribute_matches_episode(episode["content"], attribute)]
+
+
 async def extract_and_store(conversation_text: str) -> dict:
     """Extract facts from conversation and persist to H-MEM tree."""
     facts = await _parse_with_retry(conversation_text)
@@ -312,14 +396,19 @@ async def extract_and_store(conversation_text: str) -> dict:
             continue
 
         domain, category, trace = _resolve_labels(entry)
+        attribute = _canonicalize_attribute(str(entry.get("attribute", ""))) if entry.get("attribute") else ""
         embedding = await get_embedding(fact_text)
 
         domain_emb = await get_embedding(domain.replace("_", " "))
         category_emb = await get_embedding(category.replace("_", " "))
         trace_emb = await get_embedding(trace.replace("_", " "))
+        trace_node = _find_resolved_trace(domain, category, trace)
+        attribute_matches = _find_attribute_matches(trace_node, attribute)
 
         if op == "UPDATE":
             candidates_to_remove = {}
+            for episode in attribute_matches:
+                candidates_to_remove[episode["id"]] = episode
             for search_text in [entry.get("old_fact", ""), fact_text]:
                 if not search_text:
                     continue
@@ -354,6 +443,15 @@ async def extract_and_store(conversation_text: str) -> dict:
                     logger.info("Skipping near-duplicate: %s", fact_text)
                     skipped += 1
                     continue
+
+                if attribute in SINGLE_VALUED_ATTRIBUTES and attribute_matches:
+                    logger.info(
+                        "Replacing single-valued attribute memories for trace=%s attribute=%s",
+                        trace,
+                        attribute,
+                    )
+                    for episode in attribute_matches:
+                        remove_memory(episode["id"])
 
             episode_id = insert_episode(
                 domain_label=domain,
