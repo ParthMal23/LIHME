@@ -1,8 +1,9 @@
-"""Seed a realistic year's worth of memories for testing H-MEM tree traversal."""
+"""Seed a realistic model dataset with canonical metadata for testing H-MEM."""
 
 import asyncio
 import logging
 from app.memory.database import init_db, insert_episode, get_tree_stats, get_memory_count
+from app.memory.canonical import infer_metadata_from_memory
 from app.core.embeddings import get_embedding
 
 logging.basicConfig(level=logging.INFO)
@@ -116,6 +117,13 @@ async def seed():
         trace_emb = await cached_embedding(trace.replace("_", " "))
         content_emb = await get_embedding(content)
 
+        metadata = infer_metadata_from_memory(
+            content=content,
+            trace_label=trace,
+            category_label=category,
+            domain_label=domain,
+        )
+
         insert_episode(
             domain_label=domain,
             category_label=category,
@@ -126,6 +134,11 @@ async def seed():
             domain_embedding=domain_emb,
             category_embedding=category_emb,
             trace_embedding=trace_emb,
+            entity=metadata["entity"],
+            attribute=metadata["attribute"],
+            value_text=metadata["value_text"],
+            value_type=metadata["value_type"],
+            single_valued=metadata["single_valued"],
         )
 
     stats = get_tree_stats()

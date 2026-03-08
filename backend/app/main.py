@@ -8,7 +8,13 @@ from pydantic import BaseModel
 
 from langchain_core.messages import HumanMessage, AIMessage
 
-from app.memory.database import init_db, get_memory_count, get_tree_stats, rebuild_internal_nodes
+from app.memory.database import (
+    backfill_episode_metadata,
+    get_memory_count,
+    get_tree_stats,
+    init_db,
+    rebuild_internal_nodes,
+)
 from app.memory.extractor import extract_and_store
 from app.memory.gate import classify_memory_worthiness
 from app.memory.pruner import run_maintenance
@@ -26,6 +32,9 @@ MAINTENANCE_INTERVAL = 600
 async def lifespan(app: FastAPI):
     global _extraction_queue
     init_db()
+    backfill_result = backfill_episode_metadata()
+    if backfill_result["updated"] > 0:
+        logger.info("Backfilled canonical metadata for %d memories", backfill_result["updated"])
     if get_memory_count() > 0:
         await rebuild_internal_nodes()
     app.state.graph = build_graph()

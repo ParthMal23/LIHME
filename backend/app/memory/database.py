@@ -1,6 +1,8 @@
 import sqlite3
 import struct
+
 from app.core.config import DB_PATH, EMBED_DIM
+from app.memory.canonical import infer_metadata_from_memory
 
 # H-MEM Layer levels
 LAYER_DOMAIN = "domain"
@@ -40,6 +42,11 @@ def init_db() -> None:
             label TEXT NOT NULL,
             content TEXT NOT NULL DEFAULT '',
             summary TEXT NOT NULL DEFAULT '',
+            entity TEXT NOT NULL DEFAULT '',
+            attribute TEXT NOT NULL DEFAULT '',
+            value_text TEXT NOT NULL DEFAULT '',
+            value_type TEXT NOT NULL DEFAULT '',
+            single_valued INTEGER NOT NULL DEFAULT 0,
             importance REAL DEFAULT 0.5,
             parent_id INTEGER REFERENCES nodes(id) ON DELETE CASCADE,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -55,8 +62,25 @@ def init_db() -> None:
             embedding FLOAT[{EMBED_DIM}]
         );
     """)
+    _ensure_metadata_columns(conn)
     conn.commit()
     conn.close()
+
+
+def _ensure_metadata_columns(conn: sqlite3.Connection) -> None:
+    """Add metadata columns for older DBs that predate canonical memory fields."""
+    existing_columns = {row[1] for row in conn.execute("PRAGMA table_info(nodes)").fetchall()}
+    column_defs = {
+        "entity": "TEXT NOT NULL DEFAULT ''",
+        "attribute": "TEXT NOT NULL DEFAULT ''",
+        "value_text": "TEXT NOT NULL DEFAULT ''",
+        "value_type": "TEXT NOT NULL DEFAULT ''",
+        "single_valued": "INTEGER NOT NULL DEFAULT 0",
+    }
+    for column, ddl in column_defs.items():
+        if column not in existing_columns:
+            conn.execute(f"ALTER TABLE nodes ADD COLUMN {column} {ddl}")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_nodes_entity_attr ON nodes(layer, entity, attribute)")
 
 
 # ---------------------------------------------------------------------------
@@ -88,12 +112,34 @@ def create_node(
     importance: float = 0.5,
     parent_id: int | None = None,
     summary: str = "",
+    entity: str = "",
+    attribute: str = "",
+    value_text: str = "",
+    value_type: str = "",
+    single_valued: bool = False,
 ) -> int:
     """Create a new node in the tree and store its embedding."""
     conn = get_connection()
     cursor = conn.execute(
-        "INSERT INTO nodes (layer, label, content, summary, importance, parent_id) VALUES (?, ?, ?, ?, ?, ?)",
-        (layer, label, content, summary, importance, parent_id),
+        """
+        INSERT INTO nodes (
+            layer, label, content, summary, entity, attribute, value_text, value_type,
+            single_valued, importance, parent_id
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            layer,
+            label,
+            content,
+            summary,
+            entity,
+            attribute,
+            value_text,
+            value_type,
+            int(single_valued),
+            importance,
+            parent_id,
+        ),
     )
     node_id = cursor.lastrowid
     conn.execute(
@@ -149,6 +195,164 @@ def update_node_representation(
     )
     conn.commit()
     conn.close()
+
+
+def update_node_metadata(
+    node_id: int,
+    entity: str = "",
+    attribute: str = "",
+    value_text: str = "",
+    value_type: str = "",
+    single_valued: bool = False,
+) -> None:
+    """Update canonical metadata fields for a node."""
+    conn = get_connection()
+    conn.execute(
+        """
+        UPDATE nodes
+        SET entity = ?, attribute = ?, value_text = ?, value_type = ?, single_valued = ?
+        WHERE id = ?
+        """,
+        (entity, attribute, value_text, value_type, int(single_valued), node_id),
+    )
+    conn.commit()
+    conn.close()
+
+
+def backfill_episode_metadata() -> dict:
+    """Infer canonical metadata for existing episode memories missing it."""
+    conn = get_connection()
+    episodes = conn.execute(
+        """
+        SELECT ep.id, ep.content, ep.entity, ep.attribute, ep.value_text, tr.label AS trace_label,
+               cat.label AS category_label, dom.label AS domain_label
+        FROM nodes ep
+        JOIN nodes tr ON tr.id = ep.parent_id
+        JOIN nodes cat ON cat.id = tr.parent_id
+        JOIN nodes dom ON dom.id = cat.parent_id
+        WHERE ep.layer = 'episode'
+        """
+    ).fetchall()
+
+    updated = 0
+    for row in episodes:
+        row = dict(row)
+        if row["entity"] and row["attribute"] and row["value_text"]:
+            continue
+        inferred = infer_metadata_from_memory(
+            content=row["content"],
+            trace_label=row["trace_label"],
+            category_label=row["category_label"],
+            domain_label=row["domain_label"],
+        )
+        conn.execute(
+            """
+            UPDATE nodes
+            SET entity = ?, attribute = ?, value_text = ?, value_type = ?, single_valued = ?
+            WHERE id = ?
+            """,
+            (
+                inferred["entity"],
+                inferred["attribute"],
+                inferred["value_text"],
+                inferred["value_type"],
+                int(inferred["single_valued"]),
+                row["id"],
+            ),
+        )
+        updated += 1
+
+    conn.commit()
+    conn.close()
+    return {"updated": updated}
+
+
+def recanonicalize_episode_metadata(force: bool = False) -> dict:
+    """Recompute canonical metadata for episode memories and collapse stale single-valued duplicates."""
+    conn = get_connection()
+    episodes = conn.execute(
+        """
+        SELECT ep.id, ep.content, ep.entity, ep.attribute, ep.value_text, ep.value_type, ep.single_valued,
+               tr.label AS trace_label, cat.label AS category_label, dom.label AS domain_label
+        FROM nodes ep
+        JOIN nodes tr ON tr.id = ep.parent_id
+        JOIN nodes cat ON cat.id = tr.parent_id
+        JOIN nodes dom ON dom.id = cat.parent_id
+        WHERE ep.layer = 'episode'
+        """
+    ).fetchall()
+
+    updated = 0
+    for row in episodes:
+        row = dict(row)
+        inferred = infer_metadata_from_memory(
+            content=row["content"],
+            trace_label=row["trace_label"],
+            category_label=row["category_label"],
+            domain_label=row["domain_label"],
+        )
+        changed = (
+            row["entity"] != inferred["entity"]
+            or row["attribute"] != inferred["attribute"]
+            or row["value_text"] != inferred["value_text"]
+            or row["value_type"] != inferred["value_type"]
+            or int(row["single_valued"]) != int(inferred["single_valued"])
+        )
+        if force or changed:
+            conn.execute(
+                """
+                UPDATE nodes
+                SET entity = ?, attribute = ?, value_text = ?, value_type = ?, single_valued = ?
+                WHERE id = ?
+                """,
+                (
+                    inferred["entity"],
+                    inferred["attribute"],
+                    inferred["value_text"],
+                    inferred["value_type"],
+                    int(inferred["single_valued"]),
+                    row["id"],
+                ),
+            )
+            updated += 1
+
+    duplicates_removed = 0
+    duplicate_groups = conn.execute(
+        """
+        SELECT ep.entity, ep.attribute
+        FROM nodes ep
+        WHERE ep.layer = 'episode'
+          AND ep.single_valued = 1
+          AND ep.entity != ''
+          AND ep.attribute != ''
+        GROUP BY ep.entity, ep.attribute
+        HAVING COUNT(*) > 1
+        """
+    ).fetchall()
+
+    for group in duplicate_groups:
+        rows = conn.execute(
+            """
+            SELECT ep.id
+            FROM nodes ep
+            WHERE ep.layer = 'episode'
+              AND ep.entity = ?
+              AND ep.attribute = ?
+            ORDER BY ep.id DESC
+            """,
+            (group["entity"], group["attribute"]),
+        ).fetchall()
+        keep_id = rows[0]["id"]
+        drop_ids = [row["id"] for row in rows[1:]]
+        if drop_ids:
+            placeholders = ",".join("?" for _ in drop_ids)
+            conn.execute(f"DELETE FROM node_vectors WHERE id IN ({placeholders})", drop_ids)
+            conn.execute(f"DELETE FROM nodes WHERE id IN ({placeholders})", drop_ids)
+            duplicates_removed += len(drop_ids)
+
+    conn.commit()
+    conn.close()
+    return {"updated": updated, "duplicates_removed": duplicates_removed}
 
 
 def get_children(parent_id: int, layer: str | None = None) -> list[dict]:
@@ -216,6 +420,11 @@ def insert_episode(
     domain_embedding: list[float] | None = None,
     category_embedding: list[float] | None = None,
     trace_embedding: list[float] | None = None,
+    entity: str = "",
+    attribute: str = "",
+    value_text: str = "",
+    value_type: str = "",
+    single_valued: bool = False,
 ) -> int:
     """Insert a fact into the tree, creating domain/category/trace nodes as needed.
 
@@ -246,8 +455,91 @@ def insert_episode(
         trace_id = trace["id"]
 
     # Episode (leaf)
-    episode_id = create_node(LAYER_EPISODE, trace_label, content, embedding, importance=importance, parent_id=trace_id)
+    episode_id = create_node(
+        LAYER_EPISODE,
+        trace_label,
+        content,
+        embedding,
+        importance=importance,
+        parent_id=trace_id,
+        entity=entity,
+        attribute=attribute,
+        value_text=value_text,
+        value_type=value_type,
+        single_valued=single_valued,
+    )
     return episode_id
+
+
+def find_episode_by_metadata(domain: str, entity: str, attribute: str) -> list[dict]:
+    """Find episode memories matching canonical domain/entity/attribute identity."""
+    conn = get_connection()
+    rows = conn.execute(
+        """
+        SELECT ep.*
+        FROM nodes ep
+        JOIN nodes tr ON tr.id = ep.parent_id
+        JOIN nodes cat ON cat.id = tr.parent_id
+        JOIN nodes dom ON dom.id = cat.parent_id
+        WHERE ep.layer = 'episode'
+          AND dom.label = ?
+          AND ep.entity = ?
+          AND ep.attribute = ?
+        ORDER BY ep.id DESC
+        """,
+        (domain, entity, attribute),
+    ).fetchall()
+    if not rows:
+        rows = conn.execute(
+            """
+            SELECT ep.*
+            FROM nodes ep
+            WHERE ep.layer = 'episode'
+              AND ep.entity = ?
+              AND ep.attribute = ?
+            ORDER BY ep.id DESC
+            """,
+            (entity, attribute),
+        ).fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+def find_trace_by_episode_metadata(domain: str, entity: str, attribute: str) -> dict | None:
+    """Find the trace node that currently stores a canonical fact identity."""
+    conn = get_connection()
+    row = conn.execute(
+        """
+        SELECT tr.*
+        FROM nodes ep
+        JOIN nodes tr ON tr.id = ep.parent_id
+        JOIN nodes cat ON cat.id = tr.parent_id
+        JOIN nodes dom ON dom.id = cat.parent_id
+        WHERE ep.layer = 'episode'
+          AND dom.label = ?
+          AND ep.entity = ?
+          AND ep.attribute = ?
+        ORDER BY ep.id DESC
+        LIMIT 1
+        """,
+        (domain, entity, attribute),
+    ).fetchone()
+    if not row:
+        row = conn.execute(
+            """
+            SELECT tr.*
+            FROM nodes ep
+            JOIN nodes tr ON tr.id = ep.parent_id
+            WHERE ep.layer = 'episode'
+              AND ep.entity = ?
+              AND ep.attribute = ?
+            ORDER BY ep.id DESC
+            LIMIT 1
+            """,
+            (entity, attribute),
+        ).fetchone()
+    conn.close()
+    return dict(row) if row else None
 
 
 def _summarize_node_from_children(node: dict, children: list[dict]) -> str:
