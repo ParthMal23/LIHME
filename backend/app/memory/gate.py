@@ -13,6 +13,8 @@ REMEMBER_INTENT_PATTERNS = [
     r"\bkeep this in mind\b",
     r"\bdon'?t forget\b",
     r"\bstore this\b",
+    r"\bstore (?:into|in) your memory\b",
+    r"\bremember this about me\b",
 ]
 
 QUESTION_PREFIXES = (
@@ -44,6 +46,21 @@ HIGH_VALUE_PATTERNS = [
     r"\bi dream of\b",
 ]
 
+STABLE_FACT_PATTERNS = [
+    r"\bmy [a-z][a-z'\s_-]{0,40} is\b",
+    r"\bmy [a-z][a-z'\s_-]{0,40} name is\b",
+    r"\bmy [a-z][a-z'\s_-]{0,40} works as\b",
+    r"\bmy [a-z][a-z'\s_-]{0,40} works at\b",
+    r"\bi have (?:a|an|my)?\s*[a-z][a-z'\s_-]{0,30}\b",
+    r"\bi also have (?:a|an|my)?\s*[a-z][a-z'\s_-]{0,30}\b",
+    r"\bi study at\b",
+    r"\bi work at\b",
+    r"\bi work as\b",
+    r"\bi live in\b",
+    r"\bi am from\b",
+    r"\bi speak\b",
+]
+
 BORDERLINE_PATTERNS = [
     r"\bi think\b",
     r"\bi guess\b",
@@ -60,6 +77,15 @@ PERSONAL_MARKERS = [
     "i'm ",
     "i am ",
     "we ",
+]
+
+TEMPORARY_MARKERS = [
+    "today",
+    "tomorrow",
+    "right now",
+    "for now",
+    "this week",
+    "tonight",
 ]
 
 
@@ -91,6 +117,17 @@ def _matches_any(message: str, patterns: list[str]) -> bool:
 def _contains_personal_marker(message: str) -> bool:
     text = f" {_normalize(message)} "
     return any(marker in text for marker in PERSONAL_MARKERS)
+
+
+def _looks_like_declarative_personal_fact(message: str) -> bool:
+    text = _normalize(message)
+    if not _contains_personal_marker(text):
+        return False
+    if _looks_like_noise(text):
+        return False
+    if any(marker in text for marker in TEMPORARY_MARKERS):
+        return False
+    return _matches_any(text, STABLE_FACT_PATTERNS)
 
 
 async def _call_gate_llm(message: str) -> str:
@@ -153,11 +190,12 @@ async def classify_memory_worthiness(message: str) -> dict:
 
     remember_intent = _has_remember_intent(normalized)
     high_value = _matches_any(normalized, HIGH_VALUE_PATTERNS)
+    stable_declarative_fact = _looks_like_declarative_personal_fact(normalized)
     borderline = _matches_any(normalized, BORDERLINE_PATTERNS)
     noise = _looks_like_noise(normalized)
     personal_marker = _contains_personal_marker(normalized)
 
-    if high_value:
+    if high_value or stable_declarative_fact:
         return {"decision": "save", "reason": "stable_personal_fact", "source": "rule"}
 
     if remember_intent and (high_value or personal_marker) and not noise:
