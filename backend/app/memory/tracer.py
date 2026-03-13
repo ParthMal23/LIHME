@@ -4,13 +4,17 @@ import logging
 
 from app.agent.tools import (
     DEFAULT_BEAM_WIDTH,
+    LOW_SCORE_THRESHOLD,
     MAX_DOMAIN_DISTANCE,
+    WIDE_BEAM_WIDTH,
     _distance_to_relevance,
+    _keyword_search_episodes,
     _lexical_overlap,
+    _rank_children,
     _select_beam_nodes,
-    _vector_match_children,
 )
 from app.core.embeddings import get_embedding
+from app.memory.synonyms import expand_query
 from app.memory.database import (
     LAYER_CATEGORY,
     LAYER_TRACE,
@@ -18,6 +22,7 @@ from app.memory.database import (
     get_connection,
     get_domains,
     get_memory_count,
+    rank_nodes_by_distance,
 )
 from app.memory.pruner import composite_score, scored_search_within_subtree
 
@@ -52,8 +57,12 @@ async def trace_retrieval(query: str) -> dict:
     if count == 0:
         return {"query": query, "steps": steps, "final_results": [], "route": "none"}
 
-    embedding = await get_embedding(query)
-    add_step("embed_query", detail=f'Generated 768-dim embedding for: "{query}"')
+    expanded = expand_query(query)
+    if expanded != query:
+        add_step("expand_query", original=query, expanded=expanded,
+                 detail=f"Query expanded from {len(query.split())} to {len(expanded.split())} tokens")
+    embedding = await get_embedding(expanded)
+    add_step("embed_query", detail=f'Generated 768-dim embedding for: "{expanded}"')
 
     domains = get_domains()
     add_step(
@@ -67,16 +76,8 @@ async def trace_retrieval(query: str) -> dict:
 
     if domains:
         conn = get_connection()
-        domain_rows = conn.execute(
-            """
-            SELECT n.id, n.label, v.distance
-            FROM node_vectors v
-            JOIN nodes n ON n.id = v.id
-            WHERE v.embedding MATCH ? AND k = ? AND n.layer = 'domain'
-            ORDER BY v.distance
-            """,
-            (_serialize_vector(embedding), min(len(domains) * 5, 50)),
-        ).fetchall()
+        # Rank ALL domains by exact distance (no k-filter problem)
+        domain_rows = rank_nodes_by_distance(domains, embedding)
 
         all_candidates = [
             {
@@ -113,7 +114,7 @@ async def trace_retrieval(query: str) -> dict:
 
             for domain in selected_domains:
                 domain_score = 0.9 * _distance_to_relevance(domain["distance"]) + 0.1 * _lexical_overlap(query, domain["label"])
-                cat_rows = _vector_match_children(conn, domain["id"], LAYER_CATEGORY, embedding)
+                cat_rows = _rank_children(domain["id"], LAYER_CATEGORY, embedding)
                 cat_candidates = [
                     {
                         "id": r["id"],
@@ -150,7 +151,7 @@ async def trace_retrieval(query: str) -> dict:
                         + 0.35 * _distance_to_relevance(cat["distance"])
                         + 0.10 * _lexical_overlap(query, cat["label"])
                     )
-                    trace_rows = _vector_match_children(conn, cat["id"], LAYER_TRACE, embedding)
+                    trace_rows = _rank_children(cat["id"], LAYER_TRACE, embedding)
                     trace_candidates = [
                         {
                             "id": r["id"],
@@ -225,6 +226,66 @@ async def trace_retrieval(query: str) -> dict:
                 unique.append(ep)
             ranked = unique[:5]
 
+            # Wide-beam retry when first pass scores are too low
+            if not ranked or ranked[0]["score"] < LOW_SCORE_THRESHOLD:
+                wide_domains = _select_beam_nodes(
+                    domain_rows, beam_width=WIDE_BEAM_WIDTH, margin=0.25
+                )
+                extra_domains = [d for d in wide_domains if d["id"] not in {s["id"] for s in selected_domains}]
+                if extra_domains:
+                    add_step(
+                        "wide_beam_retry",
+                        detail=f"Low confidence; retrying with {len(wide_domains)} domains (was {len(selected_domains)})",
+                        selected=[{"id": d["id"], "label": d["label"], "distance": round(d["distance"], 4)} for d in wide_domains],
+                    )
+                    for domain in extra_domains:
+                        domain_score = 0.9 * _distance_to_relevance(domain["distance"]) + 0.1 * _lexical_overlap(query, domain["label"])
+                        cat_rows = _rank_children(domain["id"], LAYER_CATEGORY, embedding)
+                        selected_cats = _select_beam_nodes(cat_rows, beam_width=DEFAULT_BEAM_WIDTH, max_distance=1.2)
+                        if not selected_cats and cat_rows and cat_rows[0]["distance"] <= 1.35:
+                            selected_cats = [dict(cat_rows[0])]
+                        for cat in selected_cats:
+                            category_score = 0.55 * domain_score + 0.35 * _distance_to_relevance(cat["distance"]) + 0.10 * _lexical_overlap(query, cat["label"])
+                            trace_rows = _rank_children(cat["id"], LAYER_TRACE, embedding)
+                            selected_traces = _select_beam_nodes(trace_rows, beam_width=DEFAULT_BEAM_WIDTH, max_distance=1.2)
+                            if not selected_traces and trace_rows and trace_rows[0]["distance"] <= 1.35:
+                                selected_traces = [dict(trace_rows[0])]
+                            for trace in selected_traces:
+                                trace_score = 0.45 * category_score + 0.40 * _distance_to_relevance(trace["distance"]) + 0.15 * _lexical_overlap(query, trace["label"])
+                                episodes = scored_search_within_subtree(trace["id"], embedding, top_k=5)
+                                for ep in episodes:
+                                    final_score = 0.65 * ep["score"] + 0.35 * trace_score
+                                    path = _get_ancestor_chain(conn, ep["id"])
+                                    all_episodes.append({
+                                        "id": ep["id"], "content": ep["content"],
+                                        "importance": ep["importance"], "distance": round(ep["distance"], 4),
+                                        "leaf_score": round(ep["score"], 4), "branch_score": round(trace_score, 4),
+                                        "score": round(final_score, 4), "path": path,
+                                    })
+                    seen2 = set()
+                    ranked = []
+                    for ep in sorted(all_episodes, key=lambda x: x["score"], reverse=True):
+                        if ep["id"] not in seen2:
+                            seen2.add(ep["id"])
+                            ranked.append(ep)
+                        if len(ranked) >= 5:
+                            break
+
+            # Supplement with keyword search as final fallback
+            if not ranked or ranked[0]["score"] < LOW_SCORE_THRESHOLD:
+                keyword_hits = _keyword_search_episodes(query)
+                existing_ids = {r["id"] for r in ranked}
+                for hit in keyword_hits:
+                    if hit["id"] not in existing_ids:
+                        path = _get_ancestor_chain(conn, hit["id"])
+                        ranked.append({
+                            **hit, "distance": 0.0, "leaf_score": hit["score"],
+                            "branch_score": 0.0, "path": path,
+                        })
+                        existing_ids.add(hit["id"])
+                ranked = sorted(ranked, key=lambda x: x["score"], reverse=True)[:5]
+                add_step("keyword_fallback", detail=f"Supplemented with keyword search ({len(keyword_hits)} hit(s))")
+
             add_step(
                 "rank_results",
                 detail=f"Top {len(ranked)} result(s) from {len(selected_domains)} domain candidate(s)",
@@ -261,6 +322,19 @@ async def trace_retrieval(query: str) -> dict:
                     "path": path,
                 }
             )
+        # Also supplement flat fallback with keyword search
+        keyword_hits = _keyword_search_episodes(query)
+        existing_ids = {r["id"] for r in flat_results}
+        for hit in keyword_hits:
+            if hit["id"] not in existing_ids:
+                path = _get_ancestor_chain(conn, hit["id"])
+                flat_results.append({
+                    **hit,
+                    "distance": 0.0,
+                    "path": path,
+                })
+                existing_ids.add(hit["id"])
+
         conn.close()
         ranked = sorted(flat_results, key=lambda x: x["score"], reverse=True)[:5]
         add_step("rank_results", detail=f"Ranked {len(flat_results)} episodes by composite score", results=ranked)
