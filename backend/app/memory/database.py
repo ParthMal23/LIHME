@@ -1,8 +1,10 @@
+import math
 import sqlite3
 import struct
 
 from app.core.config import DB_PATH, EMBED_DIM
-from app.memory.canonical import infer_metadata_from_memory
+from app.core.embeddings import normalize_vector
+from app.memory.canonical import infer_metadata_from_memory, normalize_label
 
 # H-MEM Layer levels
 LAYER_DOMAIN = "domain"
@@ -12,7 +14,8 @@ LAYER_EPISODE = "episode"
 
 
 def _serialize_vector(vec: list[float]) -> bytes:
-    """Serialize a float list to bytes for sqlite-vec."""
+    """Normalize to unit length, then serialize to bytes for sqlite-vec."""
+    vec = normalize_vector(vec)
     return struct.pack(f"{len(vec)}f", *vec)
 
 
@@ -88,18 +91,34 @@ def _ensure_metadata_columns(conn: sqlite3.Connection) -> None:
 # ---------------------------------------------------------------------------
 
 def find_node(layer: str, label: str, parent_id: int | None = None) -> dict | None:
-    """Find a node by layer, label, and optional parent."""
+    """Find a node by layer, label, and optional parent.
+
+    Uses normalized (lowercase, stripped, underscore-delimited) label for lookup
+    to prevent duplicate nodes from case/formatting differences.
+    """
+    normalized = normalize_label(label)
     conn = get_connection()
     if parent_id is not None:
         row = conn.execute(
             "SELECT * FROM nodes WHERE layer = ? AND label = ? AND parent_id = ?",
-            (layer, label, parent_id),
+            (layer, normalized, parent_id),
         ).fetchone()
+        # Fallback: case-insensitive match for legacy nodes stored before normalization
+        if not row:
+            row = conn.execute(
+                "SELECT * FROM nodes WHERE layer = ? AND LOWER(label) = LOWER(?) AND parent_id = ?",
+                (layer, label, parent_id),
+            ).fetchone()
     else:
         row = conn.execute(
             "SELECT * FROM nodes WHERE layer = ? AND label = ? AND parent_id IS NULL",
-            (layer, label),
+            (layer, normalized),
         ).fetchone()
+        if not row:
+            row = conn.execute(
+                "SELECT * FROM nodes WHERE layer = ? AND LOWER(label) = LOWER(?) AND parent_id IS NULL",
+                (layer, label),
+            ).fetchone()
     conn.close()
     return dict(row) if row else None
 
@@ -119,6 +138,7 @@ def create_node(
     single_valued: bool = False,
 ) -> int:
     """Create a new node in the tree and store its embedding."""
+    label = normalize_label(label) if layer != LAYER_EPISODE else label
     conn = get_connection()
     cursor = conn.execute(
         """
@@ -219,6 +239,25 @@ def update_node_metadata(
     conn.close()
 
 
+def touch_episodes(episode_ids: list[int]) -> None:
+    """Update last_accessed timestamp for episodes that were actually used in a response.
+
+    Call this ONLY after the agent has included these memories in its reply,
+    not during search. This makes temporal decay meaningful — only memories
+    the agent actually used get their timestamps refreshed.
+    """
+    if not episode_ids:
+        return
+    conn = get_connection()
+    placeholders = ",".join("?" for _ in episode_ids)
+    conn.execute(
+        f"UPDATE nodes SET last_accessed = CURRENT_TIMESTAMP WHERE id IN ({placeholders})",
+        episode_ids,
+    )
+    conn.commit()
+    conn.close()
+
+
 def backfill_episode_metadata() -> dict:
     """Infer canonical metadata for existing episode memories missing it."""
     conn = get_connection()
@@ -265,6 +304,55 @@ def backfill_episode_metadata() -> dict:
     conn.commit()
     conn.close()
     return {"updated": updated}
+
+
+def normalize_all_embeddings() -> dict:
+    """Re-normalize all stored embeddings to unit length (one-time migration).
+
+    Reads all vectors, identifies non-normalized ones, then applies updates
+    in a single batch. Verifies no vectors are lost during the process.
+    """
+    conn = get_connection()
+    rows = conn.execute("SELECT id, embedding FROM node_vectors").fetchall()
+    total = len(rows)
+
+    # Collect all updates needed (don't modify while iterating)
+    updates: list[tuple[int, bytes]] = []
+    for row in rows:
+        node_id = row["id"]
+        blob = row["embedding"]
+        dim = len(blob) // 4
+        vec = list(struct.unpack(f"{dim}f", blob))
+        norm = math.sqrt(sum(x * x for x in vec))
+        if abs(norm - 1.0) < 1e-5:
+            continue  # Already normalized
+        normalized = normalize_vector(vec)
+        updates.append((node_id, struct.pack(f"{dim}f", *normalized)))
+
+    if not updates:
+        conn.close()
+        return {"total": total, "updated": 0}
+
+    # Apply updates one at a time with delete+insert per row
+    for node_id, blob in updates:
+        conn.execute("DELETE FROM node_vectors WHERE id = ?", (node_id,))
+        conn.execute(
+            "INSERT INTO node_vectors (id, embedding) VALUES (?, ?)",
+            (node_id, blob),
+        )
+
+    # Verify no vectors were lost
+    after_count = conn.execute("SELECT COUNT(*) FROM node_vectors").fetchone()[0]
+    if after_count != total:
+        conn.rollback()
+        conn.close()
+        raise RuntimeError(
+            f"Embedding normalization lost vectors: {total} before, {after_count} after. Rolled back."
+        )
+
+    conn.commit()
+    conn.close()
+    return {"total": total, "updated": len(updates)}
 
 
 def recanonicalize_episode_metadata(force: bool = False) -> dict:
@@ -406,6 +494,49 @@ def get_domains() -> list[dict]:
     return [dict(r) for r in rows]
 
 
+def get_node_embedding(node_id: int) -> list[float] | None:
+    """Read back a stored embedding vector for a node."""
+    conn = get_connection()
+    row = conn.execute("SELECT embedding FROM node_vectors WHERE id = ?", (node_id,)).fetchone()
+    conn.close()
+    if not row:
+        return None
+    blob = row[0]
+    dim = len(blob) // 4  # float32 = 4 bytes
+    return list(struct.unpack(f"{dim}f", blob))
+
+
+def _l2_distance(a: list[float], b: list[float]) -> float:
+    """Compute L2 (Euclidean) distance between two vectors."""
+    return math.sqrt(sum((x - y) ** 2 for x, y in zip(a, b)))
+
+
+def rank_nodes_by_distance(
+    nodes: list[dict], query_embedding: list[float]
+) -> list[dict]:
+    """Compute exact L2 distances from query to a set of nodes.
+
+    Unlike sqlite-vec k-nearest search, this guarantees all nodes are ranked.
+    Use for small node sets (domains, children of a parent) where exhaustive
+    comparison is fast and avoids the k-filter problem.
+    """
+    conn = get_connection()
+    results = []
+    for node in nodes:
+        row = conn.execute(
+            "SELECT embedding FROM node_vectors WHERE id = ?", (node["id"],)
+        ).fetchone()
+        if not row:
+            continue
+        blob = row[0]
+        dim = len(blob) // 4
+        stored = struct.unpack(f"{dim}f", blob)
+        dist = _l2_distance(query_embedding, list(stored))
+        results.append({"id": node["id"], "label": node["label"], "distance": dist})
+    conn.close()
+    return sorted(results, key=lambda x: x["distance"])
+
+
 # ---------------------------------------------------------------------------
 # Hierarchical insertion: Domain → Category → Trace → Episode
 # ---------------------------------------------------------------------------
@@ -430,6 +561,11 @@ def insert_episode(
 
     Returns the episode node ID.
     """
+    # Normalize labels to prevent duplicates from case/formatting differences
+    domain_label = normalize_label(domain_label)
+    category_label = normalize_label(category_label)
+    trace_label = normalize_label(trace_label)
+
     # Domain
     domain = find_node(LAYER_DOMAIN, domain_label)
     if not domain:
@@ -473,6 +609,7 @@ def insert_episode(
 
 def find_episode_by_metadata(domain: str, entity: str, attribute: str) -> list[dict]:
     """Find episode memories matching canonical domain/entity/attribute identity."""
+    domain = normalize_label(domain)
     conn = get_connection()
     rows = conn.execute(
         """
@@ -507,6 +644,7 @@ def find_episode_by_metadata(domain: str, entity: str, attribute: str) -> list[d
 
 def find_trace_by_episode_metadata(domain: str, entity: str, attribute: str) -> dict | None:
     """Find the trace node that currently stores a canonical fact identity."""
+    domain = normalize_label(domain)
     conn = get_connection()
     row = conn.execute(
         """
@@ -543,22 +681,29 @@ def find_trace_by_episode_metadata(domain: str, entity: str, attribute: str) -> 
 
 
 def _summarize_node_from_children(node: dict, children: list[dict]) -> str:
-    """Build a deterministic summary from child nodes for routing."""
+    """Build a rich deterministic summary from child nodes for semantic routing.
+
+    When rebuilt bottom-up (trace -> category -> domain), each level's summary
+    incorporates the summaries below it, producing embeddings that capture
+    the full semantic range of the subtree.
+    """
     snippets = []
-    for child in children[:8]:
+    for child in children[:15]:
         if child["layer"] == LAYER_EPISODE:
             text = child["content"].strip()
         else:
+            # For internal nodes, prefer their summary (which is already rich
+            # if rebuilt bottom-up) over bare labels
             text = (child.get("summary") or child["label"]).strip()
         if text and text not in snippets:
-            snippets.append(text[:160])
+            snippets.append(text[:250])
 
     if not snippets:
         return node["label"]
 
-    prefix = f"{node['label']}: "
-    summary = prefix + " | ".join(snippets)
-    return summary[:1200]
+    label = node["label"].replace("_", " ")
+    summary = f"{label} — {' | '.join(snippets)}"
+    return summary[:2000]
 
 
 async def refresh_internal_node(node_id: int) -> None:
@@ -571,8 +716,8 @@ async def refresh_internal_node(node_id: int) -> None:
 
     children = get_children(node_id)
     summary = _summarize_node_from_children(node, children)
-    routing_text = f"{node['label']}. {summary}" if summary != node["label"] else node["label"]
-    embedding = await get_embedding(routing_text)
+    # The summary already starts with the label, so use it directly as routing text
+    embedding = await get_embedding(summary)
     update_node_representation(
         node_id=node_id,
         content=node["label"],
@@ -651,16 +796,6 @@ def search_within_subtree(parent_id: int, query_embedding: list[float], top_k: i
             if len(results) >= top_k:
                 break
 
-    # Update last_accessed
-    if results:
-        ids = [r["id"] for r in results]
-        placeholders = ",".join("?" for _ in ids)
-        conn.execute(
-            f"UPDATE nodes SET last_accessed = CURRENT_TIMESTAMP WHERE id IN ({placeholders})",
-            ids,
-        )
-        conn.commit()
-
     conn.close()
     return results
 
@@ -690,15 +825,6 @@ def search_all_episodes(query_embedding: list[float], top_k: int = 5) -> list[di
             "created_at": row["created_at"],
             "distance": row["distance"],
         }]
-
-    if results:
-        ids = [r["id"] for r in results]
-        placeholders = ",".join("?" for _ in ids)
-        conn.execute(
-            f"UPDATE nodes SET last_accessed = CURRENT_TIMESTAMP WHERE id IN ({placeholders})",
-            ids,
-        )
-        conn.commit()
 
     conn.close()
     return results

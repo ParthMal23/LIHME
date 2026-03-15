@@ -2,7 +2,7 @@
 
 import asyncio
 import logging
-from app.memory.database import init_db, insert_episode, get_tree_stats, get_memory_count
+from app.memory.database import init_db, insert_episode, get_tree_stats, get_memory_count, rebuild_internal_nodes
 from app.memory.canonical import infer_metadata_from_memory
 from app.core.embeddings import get_embedding
 
@@ -140,6 +140,11 @@ async def seed():
             value_type=metadata["value_type"],
             single_valued=metadata["single_valued"],
         )
+
+    # Rebuild internal node summaries bottom-up (trace -> category -> domain)
+    # so embeddings capture the full semantic range of each subtree
+    logger.info("Rebuilding internal node summaries and embeddings...")
+    await rebuild_internal_nodes()
 
     stats = get_tree_stats()
     count = get_memory_count()

@@ -15,6 +15,10 @@ REMEMBER_INTENT_PATTERNS = [
     r"\bstore this\b",
     r"\bstore (?:into|in) your memory\b",
     r"\bremember this about me\b",
+    r"\bupdate (?:this|that|it|my)\b",
+    r"\bplease update\b",
+    r"\bnote (?:this|that|it) down\b",
+    r"\bsave (?:this|that|it)\b",
 ]
 
 QUESTION_PREFIXES = (
@@ -36,6 +40,8 @@ HIGH_VALUE_PATTERNS = [
     r"\bmy (?:name|full name|nickname) is\b",
     r"\bi am \d{1,3}(?: years old)?\b",
     r"\bmy (?:age|birthday|birth date|birthdate|cgpa|gpa) is\b",
+    r"\bmy (?:age|birthday|birth date|birthdate|cgpa|gpa) (?:has )?(?:changed|updated) to\b",
+    r"\bmy (?:age|birthday|birth date|birthdate|cgpa|gpa) is now\b",
     r"\bmy (?:mother|mom|father|dad|sister|brother|wife|husband|friend|pet)(?:'s)? (?:name|age|birthday|profession|job|work) is\b",
     r"\bmy (?:mother|mom|father|dad|sister|brother|wife|husband|friend|pet) (?:is|works as|works at)\b",
     r"\bi (?:study|studied|work|worked|intern|interned|live|am from|grew up|speak|prefer|like|love|hate)\b",
@@ -48,6 +54,8 @@ HIGH_VALUE_PATTERNS = [
 
 STABLE_FACT_PATTERNS = [
     r"\bmy [a-z][a-z'\s_-]{0,40} is\b",
+    r"\bmy [a-z][a-z'\s_-]{0,40} is now\b",
+    r"\bmy [a-z][a-z'\s_-]{0,40} (?:has )?(?:changed|updated) to\b",
     r"\bmy [a-z][a-z'\s_-]{0,40} name is\b",
     r"\bmy [a-z][a-z'\s_-]{0,40} works as\b",
     r"\bmy [a-z][a-z'\s_-]{0,40} works at\b",

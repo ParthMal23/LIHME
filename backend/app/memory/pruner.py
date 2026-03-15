@@ -46,7 +46,11 @@ def temporal_decay(last_accessed: str, half_life_days: float = DECAY_HALF_LIFE_D
     except (ValueError, TypeError):
         return 0.1
 
-    now = datetime.now()
+    # Treat naive timestamps as UTC (SQLite CURRENT_TIMESTAMP is UTC)
+    if accessed_dt.tzinfo is None:
+        accessed_dt = accessed_dt.replace(tzinfo=timezone.utc)
+
+    now = datetime.now(timezone.utc)
     age_days = max((now - accessed_dt).total_seconds() / 86400, 0)
     return math.pow(0.5, age_days / half_life_days)
 
@@ -104,16 +108,6 @@ def scored_search_all_episodes(query_embedding: list[float], top_k: int = 5) -> 
     # Sort by composite score descending (higher = better)
     results = sorted(results, key=lambda x: x["score"], reverse=True)[:top_k]
 
-    # Update last_accessed for returned results
-    if results:
-        ids = [r["id"] for r in results]
-        placeholders = ",".join("?" for _ in ids)
-        conn.execute(
-            f"UPDATE nodes SET last_accessed = CURRENT_TIMESTAMP WHERE id IN ({placeholders})",
-            ids,
-        )
-        conn.commit()
-
     conn.close()
     return results
 
@@ -162,15 +156,6 @@ def scored_search_within_subtree(
             }]
 
     results = sorted(results, key=lambda x: x["score"], reverse=True)[:top_k]
-
-    if results:
-        ids = [r["id"] for r in results]
-        placeholders = ",".join("?" for _ in ids)
-        conn.execute(
-            f"UPDATE nodes SET last_accessed = CURRENT_TIMESTAMP WHERE id IN ({placeholders})",
-            ids,
-        )
-        conn.commit()
 
     conn.close()
     return results

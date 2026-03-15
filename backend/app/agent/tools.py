@@ -275,12 +275,11 @@ async def search_memory(query: str) -> str:
         # Supplement with keyword search as final fallback
         if not results or results[0]["score"] < LOW_SCORE_THRESHOLD:
             keyword_hits = _keyword_search_episodes(query)
-            existing_ids = {r["id"] for r in results}
+            by_id = {r["id"]: r for r in results}
             for hit in keyword_hits:
-                if hit["id"] not in existing_ids:
-                    results.append(hit)
-                    existing_ids.add(hit["id"])
-            results = sorted(results, key=lambda x: x["score"], reverse=True)[:5]
+                if hit["id"] not in by_id or hit["score"] > by_id[hit["id"]]["score"]:
+                    by_id[hit["id"]] = hit
+            results = sorted(by_id.values(), key=lambda x: x["score"], reverse=True)[:5]
 
         if results:
             _last_retrieved_ids = [r["id"] for r in results]
@@ -296,12 +295,11 @@ async def search_memory(query: str) -> str:
     results = scored_search_all_episodes(embedding, top_k=5)
 
     keyword_hits = _keyword_search_episodes(query)
-    existing_ids = {r["id"] for r in results}
+    by_id = {r["id"]: r for r in results}
     for hit in keyword_hits:
-        if hit["id"] not in existing_ids:
-            results.append(hit)
-            existing_ids.add(hit["id"])
-    results = sorted(results, key=lambda x: x["score"], reverse=True)[:5]
+        if hit["id"] not in by_id or hit["score"] > by_id[hit["id"]]["score"]:
+            by_id[hit["id"]] = hit
+    results = sorted(by_id.values(), key=lambda x: x["score"], reverse=True)[:5]
 
     if not results:
         return "No relevant memories found."

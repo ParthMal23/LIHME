@@ -274,16 +274,15 @@ async def trace_retrieval(query: str) -> dict:
             # Supplement with keyword search as final fallback
             if not ranked or ranked[0]["score"] < LOW_SCORE_THRESHOLD:
                 keyword_hits = _keyword_search_episodes(query)
-                existing_ids = {r["id"] for r in ranked}
+                by_id = {r["id"]: r for r in ranked}
                 for hit in keyword_hits:
-                    if hit["id"] not in existing_ids:
+                    if hit["id"] not in by_id or hit["score"] > by_id[hit["id"]]["score"]:
                         path = _get_ancestor_chain(conn, hit["id"])
-                        ranked.append({
+                        by_id[hit["id"]] = {
                             **hit, "distance": 0.0, "leaf_score": hit["score"],
                             "branch_score": 0.0, "path": path,
-                        })
-                        existing_ids.add(hit["id"])
-                ranked = sorted(ranked, key=lambda x: x["score"], reverse=True)[:5]
+                        }
+                ranked = sorted(by_id.values(), key=lambda x: x["score"], reverse=True)[:5]
                 add_step("keyword_fallback", detail=f"Supplemented with keyword search ({len(keyword_hits)} hit(s))")
 
             add_step(
@@ -324,19 +323,18 @@ async def trace_retrieval(query: str) -> dict:
             )
         # Also supplement flat fallback with keyword search
         keyword_hits = _keyword_search_episodes(query)
-        existing_ids = {r["id"] for r in flat_results}
+        by_id = {r["id"]: r for r in flat_results}
         for hit in keyword_hits:
-            if hit["id"] not in existing_ids:
+            if hit["id"] not in by_id or hit["score"] > by_id[hit["id"]]["score"]:
                 path = _get_ancestor_chain(conn, hit["id"])
-                flat_results.append({
+                by_id[hit["id"]] = {
                     **hit,
                     "distance": 0.0,
                     "path": path,
-                })
-                existing_ids.add(hit["id"])
+                }
 
         conn.close()
-        ranked = sorted(flat_results, key=lambda x: x["score"], reverse=True)[:5]
+        ranked = sorted(by_id.values(), key=lambda x: x["score"], reverse=True)[:5]
         add_step("rank_results", detail=f"Ranked {len(flat_results)} episodes by composite score", results=ranked)
         final_results = ranked
 

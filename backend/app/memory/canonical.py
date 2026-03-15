@@ -49,6 +49,7 @@ VALUE_TYPE_ALIASES = {
 
 SINGLE_VALUED_ATTRIBUTES = {
     "name",
+    "nickname",
     "age",
     "profession",
     "company",
@@ -59,9 +60,19 @@ SINGLE_VALUED_ATTRIBUTES = {
     "birthday",
     "birth_date",
     "birth_year",
+    "origin_city",
+    "mother_tongue",
+    "academic_year",
     "current_job",
     "summary",
     "spoken_languages",
+    "sleep_schedule",
+    "morning_routine",
+    "vehicle",
+    "eyesight",
+    "gaming_setup",
+    "dream_destination",
+    "career_goal",
     "favorite_food",
     "favorite_drink",
     "favorite_movie",
@@ -145,7 +156,7 @@ def infer_metadata_from_memory(content: str, trace_label: str = "", category_lab
         value_text = value_text or canonicalize_value(age_match.group(1))
         value_type = value_type or "number"
 
-    cgpa_match = re.search(r"\b(?:cgpa|gpa)\s+(?:is\s+)?([0-9]+(?:\.[0-9]+)?)", lowered)
+    cgpa_match = re.search(r"\b(?:cgpa|gpa)\s+(?:(?:is|of)\s+)?([0-9]+(?:\.[0-9]+)?)", lowered)
     if cgpa_match:
         attribute = "cgpa" if "cgpa" in lowered else "gpa"
         value_text = canonicalize_value(cgpa_match.group(1))
@@ -216,6 +227,18 @@ def infer_metadata_from_memory(content: str, trace_label: str = "", category_lab
         elif domain == "relationships" and entity:
             attribute = "summary"
             value_type = "summary"
+
+    # Fallback: use entity or trace as attribute when no pattern matched.
+    # Seed data often stores entity="birthday", entity="favorite_food", etc.
+    # which are effectively attributes of the user.
+    if not attribute and entity:
+        candidate = canonicalize_attribute(entity)
+        if candidate and candidate not in FAMILY_ENTITIES:
+            attribute = candidate
+    if not attribute and trace:
+        candidate = canonicalize_attribute(trace)
+        if candidate and candidate not in FAMILY_ENTITIES:
+            attribute = candidate
 
     if not entity and domain == "relationships" and trace in FAMILY_ENTITIES:
         entity = trace

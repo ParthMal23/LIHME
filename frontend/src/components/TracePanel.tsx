@@ -53,6 +53,8 @@ const ACTION_LABELS: Record<string, string> = {
   match_domains: 'Match Best Domains',
   search_subtree: 'Search Subtree',
   no_memories: 'No Memories',
+  wide_beam_retry: 'Wide Beam Retry',
+  keyword_fallback: 'Keyword Fallback',
 }
 
 const ACTION_COLORS: Record<string, string> = {
@@ -68,6 +70,8 @@ const ACTION_COLORS: Record<string, string> = {
   rank_results: '#22c55e',
   flat_fallback: '#f59e0b',
   no_memories: '#ef4444',
+  wide_beam_retry: '#f59e0b',
+  keyword_fallback: '#fb923c',
 }
 
 export function TracePanel({ onHighlight, onTreeRefresh }: TracePanelProps) {

@@ -14,7 +14,10 @@ from app.memory.database import (
     get_tree_stats,
     init_db,
     rebuild_internal_nodes,
+    touch_episodes,
 )
+from app.agent.tools import get_and_clear_retrieved_ids
+from app.memory.commands import execute_command, parse_command
 from app.memory.extractor import extract_and_store
 from app.memory.gate import classify_memory_worthiness
 from app.memory.pruner import run_maintenance
@@ -40,10 +43,11 @@ async def lifespan(app: FastAPI):
     app.state.graph = build_graph()
     _extraction_queue = asyncio.Queue()
     extraction_task = asyncio.create_task(_extraction_worker())
-    maintenance_task = asyncio.create_task(_maintenance_worker())
+    # Maintenance/pruning disabled — prevents accidental wipeouts during development
+    # maintenance_task = asyncio.create_task(_maintenance_worker())
     yield
     extraction_task.cancel()
-    maintenance_task.cancel()
+    # maintenance_task.cancel()
 
 
 app = FastAPI(title="LIHME - Memory Agent", lifespan=lifespan)
@@ -134,6 +138,17 @@ def _format_conversation_for_extraction(messages: list) -> str:
 
 @app.post("/chat", response_model=ChatResponse)
 async def chat(request: ChatRequest):
+    # Check for slash commands — bypass LLM entirely
+    parsed = parse_command(request.message)
+    if parsed:
+        command, argument = parsed
+        logger.info("Command /%s from session %s: %s", command, request.session_id, argument[:100])
+        cmd_result = await execute_command(command, argument)
+        return ChatResponse(
+            reply=cmd_result["reply"],
+            memories_used=get_memory_count(),
+        )
+
     graph = app.state.graph
 
     history = _sessions.get(request.session_id, [])
@@ -147,6 +162,11 @@ async def chat(request: ChatRequest):
         if isinstance(msg, AIMessage) and msg.content and not msg.tool_calls:
             ai_reply = msg.content
             break
+
+    # Update last_accessed only for memories the agent actually used
+    retrieved_ids = get_and_clear_retrieved_ids()
+    if retrieved_ids:
+        touch_episodes(retrieved_ids)
 
     _sessions[request.session_id] = updated_messages
 
