@@ -3,9 +3,19 @@
 import logging
 
 from app.agent.tools import (
+    CAT_BRANCH_WEIGHT,
+    CAT_LEX_WEIGHT,
+    CAT_VEC_WEIGHT,
     DEFAULT_BEAM_WIDTH,
+    DOMAIN_LEX_WEIGHT,
+    DOMAIN_VEC_WEIGHT,
+    EP_BRANCH_WEIGHT,
+    EP_LEAF_WEIGHT,
     LOW_SCORE_THRESHOLD,
     MAX_DOMAIN_DISTANCE,
+    TRACE_BRANCH_WEIGHT,
+    TRACE_LEX_WEIGHT,
+    TRACE_VEC_WEIGHT,
     WIDE_BEAM_WIDTH,
     _distance_to_relevance,
     _keyword_search_episodes,
@@ -113,7 +123,7 @@ async def trace_retrieval(query: str) -> dict:
             all_episodes = []
 
             for domain in selected_domains:
-                domain_score = 0.9 * _distance_to_relevance(domain["distance"]) + 0.1 * _lexical_overlap(query, domain["label"])
+                domain_score = DOMAIN_VEC_WEIGHT * _distance_to_relevance(domain["distance"]) + DOMAIN_LEX_WEIGHT * _lexical_overlap(query, domain["label"])
                 cat_rows = _rank_children(domain["id"], LAYER_CATEGORY, embedding)
                 cat_candidates = [
                     {
@@ -147,9 +157,9 @@ async def trace_retrieval(query: str) -> dict:
 
                 for cat in selected_cats:
                     category_score = (
-                        0.55 * domain_score
-                        + 0.35 * _distance_to_relevance(cat["distance"])
-                        + 0.10 * _lexical_overlap(query, cat["label"])
+                        CAT_BRANCH_WEIGHT * domain_score
+                        + CAT_VEC_WEIGHT * _distance_to_relevance(cat["distance"])
+                        + CAT_LEX_WEIGHT * _lexical_overlap(query, cat["label"])
                     )
                     trace_rows = _rank_children(cat["id"], LAYER_TRACE, embedding)
                     trace_candidates = [
@@ -184,15 +194,15 @@ async def trace_retrieval(query: str) -> dict:
 
                     for trace in selected_traces:
                         trace_score = (
-                            0.45 * category_score
-                            + 0.40 * _distance_to_relevance(trace["distance"])
-                            + 0.15 * _lexical_overlap(query, trace["label"])
+                            TRACE_BRANCH_WEIGHT * category_score
+                            + TRACE_VEC_WEIGHT * _distance_to_relevance(trace["distance"])
+                            + TRACE_LEX_WEIGHT * _lexical_overlap(query, trace["label"])
                         )
                         episodes = scored_search_within_subtree(trace["id"], embedding, top_k=5)
 
                         ep_results = []
                         for ep in episodes:
-                            final_score = 0.65 * ep["score"] + 0.35 * trace_score
+                            final_score = EP_LEAF_WEIGHT * ep["score"] + EP_BRANCH_WEIGHT * trace_score
                             path = _get_ancestor_chain(conn, ep["id"])
                             ep_results.append(
                                 {
@@ -239,22 +249,22 @@ async def trace_retrieval(query: str) -> dict:
                         selected=[{"id": d["id"], "label": d["label"], "distance": round(d["distance"], 4)} for d in wide_domains],
                     )
                     for domain in extra_domains:
-                        domain_score = 0.9 * _distance_to_relevance(domain["distance"]) + 0.1 * _lexical_overlap(query, domain["label"])
+                        domain_score = DOMAIN_VEC_WEIGHT * _distance_to_relevance(domain["distance"]) + DOMAIN_LEX_WEIGHT * _lexical_overlap(query, domain["label"])
                         cat_rows = _rank_children(domain["id"], LAYER_CATEGORY, embedding)
                         selected_cats = _select_beam_nodes(cat_rows, beam_width=DEFAULT_BEAM_WIDTH, max_distance=1.2)
                         if not selected_cats and cat_rows and cat_rows[0]["distance"] <= 1.35:
                             selected_cats = [dict(cat_rows[0])]
                         for cat in selected_cats:
-                            category_score = 0.55 * domain_score + 0.35 * _distance_to_relevance(cat["distance"]) + 0.10 * _lexical_overlap(query, cat["label"])
+                            category_score = CAT_BRANCH_WEIGHT * domain_score + CAT_VEC_WEIGHT * _distance_to_relevance(cat["distance"]) + CAT_LEX_WEIGHT * _lexical_overlap(query, cat["label"])
                             trace_rows = _rank_children(cat["id"], LAYER_TRACE, embedding)
                             selected_traces = _select_beam_nodes(trace_rows, beam_width=DEFAULT_BEAM_WIDTH, max_distance=1.2)
                             if not selected_traces and trace_rows and trace_rows[0]["distance"] <= 1.35:
                                 selected_traces = [dict(trace_rows[0])]
                             for trace in selected_traces:
-                                trace_score = 0.45 * category_score + 0.40 * _distance_to_relevance(trace["distance"]) + 0.15 * _lexical_overlap(query, trace["label"])
+                                trace_score = TRACE_BRANCH_WEIGHT * category_score + TRACE_VEC_WEIGHT * _distance_to_relevance(trace["distance"]) + TRACE_LEX_WEIGHT * _lexical_overlap(query, trace["label"])
                                 episodes = scored_search_within_subtree(trace["id"], embedding, top_k=5)
                                 for ep in episodes:
-                                    final_score = 0.65 * ep["score"] + 0.35 * trace_score
+                                    final_score = EP_LEAF_WEIGHT * ep["score"] + EP_BRANCH_WEIGHT * trace_score
                                     path = _get_ancestor_chain(conn, ep["id"])
                                     all_episodes.append({
                                         "id": ep["id"], "content": ep["content"],
