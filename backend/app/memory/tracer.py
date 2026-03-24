@@ -1,6 +1,7 @@
 """Iteration 6: Retrieval tracing aligned with beam-based hierarchical routing."""
 
 import logging
+import math
 
 from app.agent.tools import (
     CAT_BRANCH_WEIGHT,
@@ -98,7 +99,8 @@ async def trace_retrieval(query: str) -> dict:
             }
             for r in domain_rows
         ]
-        selected_domains = _select_beam_nodes(domain_rows, beam_width=DEFAULT_BEAM_WIDTH)
+        domain_beam = max(2, min(math.ceil(len(domains) * 0.3), 5))
+        selected_domains = _select_beam_nodes(domain_rows, beam_width=domain_beam)
         selected_info = [
             {
                 "id": r["id"],
@@ -115,7 +117,7 @@ async def trace_retrieval(query: str) -> dict:
             candidates=all_candidates,
             selected=selected_info,
             max_distance=MAX_DOMAIN_DISTANCE,
-            beam_width=DEFAULT_BEAM_WIDTH,
+            beam_width=domain_beam,
         )
 
         if selected_domains:

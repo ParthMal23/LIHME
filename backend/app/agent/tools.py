@@ -1,4 +1,5 @@
 import logging
+import math
 import re
 
 from langchain_core.tools import tool
@@ -266,7 +267,8 @@ async def search_memory(query: str) -> str:
     domains = get_domains()
     if domains:
         domain_rows = rank_nodes_by_distance(domains, embedding)
-        selected_domains = _select_beam_nodes(domain_rows)
+        domain_beam = max(2, min(math.ceil(len(domains) * 0.3), 5))
+        selected_domains = _select_beam_nodes(domain_rows, beam_width=domain_beam)
         results = _route_through_domains(query, embedding, selected_domains)
 
         # If results are low confidence, retry with a wider beam
