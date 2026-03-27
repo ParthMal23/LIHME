@@ -9,6 +9,7 @@ import pytest
 
 from app.core.config import EMBED_DIM
 from app.memory.canonical import normalize_label
+from app.memory.pruner import _simple_singularize
 from app.memory.database import (
     LAYER_CATEGORY,
     LAYER_DOMAIN,
@@ -439,3 +440,30 @@ class TestEdgeCases:
         assert len(categories) == 1
         assert len(traces) == 1
         assert len(episodes) == 10
+
+
+# ---------------------------------------------------------------------------
+# _simple_singularize unit tests (inflect-based)
+# ---------------------------------------------------------------------------
+
+class TestSimpleSingularize:
+    def test_irregular_children(self):
+        assert _simple_singularize("children") == "child"
+
+    def test_irregular_people(self):
+        assert _simple_singularize("people") == "person"
+
+    def test_irregular_feet(self):
+        assert _simple_singularize("feet") == "foot"
+
+    def test_class_not_over_stripped(self):
+        assert _simple_singularize("class") == "class"
+
+    def test_address_not_over_stripped(self):
+        assert _simple_singularize("address") == "address"
+
+    def test_already_singular_unchanged(self):
+        assert _simple_singularize("hobby") == "hobby"
+
+    def test_regular_plural_singularized(self):
+        assert _simple_singularize("sports") == "sport"
