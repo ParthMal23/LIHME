@@ -4,6 +4,7 @@ Multi-signal scoring, SSDP branch merging, and label normalization
 for the H-MEM hierarchical memory tree.
 """
 
+import inflect
 import logging
 import math
 from datetime import datetime, timezone
@@ -22,6 +23,8 @@ from app.memory.database import (
 )
 
 logger = logging.getLogger(__name__)
+
+_inflect_engine = inflect.engine()
 
 # Scoring constants
 DECAY_HALF_LIFE_DAYS = 30  # Memory strength halves every 30 days
@@ -300,14 +303,19 @@ async def merge_similar_siblings(layer: str = LAYER_TRACE) -> dict:
 # ---------------------------------------------------------------------------
 
 def _simple_singularize(label: str) -> str:
-    """Naive singularization for common suffixes."""
-    if label.endswith("ies") and len(label) > 4:
-        return label[:-3] + "y"  # hobbies -> hobby
-    if label.endswith("ses") and len(label) > 4:
-        return label[:-2]  # buses -> bus
-    if label.endswith("s") and not label.endswith("ss") and len(label) > 3:
-        return label[:-1]  # sports -> sport
-    return label
+    """Singularize using inflect library — handles irregular plurals correctly.
+
+    Uses round-trip validation: if plural(singular_result) != original, inflect
+    made an error (e.g., "class" -> "clas") and the original word is returned unchanged.
+    """
+    result = _inflect_engine.singular_noun(label)
+    if not result:
+        # inflect returns False when the word is already singular
+        return label
+    # Validate: pluralizing the result should give back the original
+    if _inflect_engine.plural(result) != label:
+        return label
+    return result
 
 
 async def normalize_labels() -> dict:
