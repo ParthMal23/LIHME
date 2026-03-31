@@ -3,6 +3,7 @@ import logging
 import re
 
 import httpx
+from json_repair import repair_json
 
 from app.memory.canonical import (
     FAMILY_ENTITIES,
@@ -123,9 +124,10 @@ async def _parse_with_retry(conversation_text: str) -> list[dict]:
     if parsed is not None:
         return parsed
 
-    parsed = _parse_json_regex(raw)
-    if parsed is not None:
-        return parsed
+    # json-repair replaces _parse_json_regex — handles truncated brackets, missing quotes, etc.
+    result = repair_json(raw, return_objects=True)
+    if isinstance(result, list) and len(result) > 0 and isinstance(result[0], dict):
+        return result
 
     simple_prompt = (
         "Extract personal facts from this conversation as a JSON array. "
@@ -141,9 +143,9 @@ async def _parse_with_retry(conversation_text: str) -> list[dict]:
     if parsed is not None:
         return parsed
 
-    parsed = _parse_json_regex(raw2)
-    if parsed is not None:
-        return parsed
+    result2 = repair_json(raw2, return_objects=True)
+    if isinstance(result2, list) and len(result2) > 0 and isinstance(result2[0], dict):
+        return result2
 
     logger.warning("All extraction layers failed. Falling back to NOOP.")
     return [{"operation": "NOOP"}]
