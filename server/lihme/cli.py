@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+from pathlib import Path
 
 from lihme.config import load_settings
 
@@ -19,12 +20,33 @@ def main(argv: list[str] | None = None) -> int:
         if name == "fetch-models":
             p.add_argument("--which", nargs="+", choices=("chat", "embed"),
                            default=["chat", "embed"])
+        if name == "bench":
+            p.add_argument("--runtime", choices=("llamacpp", "ollama"))
+            p.add_argument("--prompt-tokens", type=int, default=1000)
+            p.add_argument("--gen-tokens", type=int, default=128)
+            p.add_argument("--out", type=Path)
     args = parser.parse_args(argv)
     if args.command == "fetch-models":
         from lihme.models import fetch_models
 
         for name, path in fetch_models(load_settings().data_dir / "models", args.which).items():
             print(f"{name}: {path}")
+        return 0
+    if args.command == "bench":
+        from dataclasses import replace
+
+        from lihme.bench import append_row, default_out, run_bench
+        from lihme.runtime import make_runtime
+
+        settings = load_settings()
+        if args.runtime:
+            settings = replace(settings, runtime=args.runtime)
+        runtime = make_runtime(settings)
+        res = run_bench(runtime, args.prompt_tokens, args.gen_tokens)
+        out = args.out or default_out()
+        append_row(out, res, runtime=settings.runtime, model=runtime.model_id,
+                   n_threads=settings.n_threads, prompt_tokens=args.prompt_tokens)
+        print(f"{res} -> {out}")
         return 0
     print(f"lihme {args.command}: not implemented")
     return 2

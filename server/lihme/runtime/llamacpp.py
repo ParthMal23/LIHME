@@ -1,16 +1,14 @@
 from __future__ import annotations
 
 import json
-import math
 import pickle
 import threading
 from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Literal
 
-import numpy as np
-
 from lihme.config import Settings
+from lihme.runtime._util import _check_schema, _normalise
 from lihme.runtime.base import Cancelled, ChatMessage, JsonOutputError, NotSupported
 
 
@@ -18,28 +16,11 @@ def _dicts(messages: Sequence[ChatMessage]) -> list[dict]:
     return [{"role": m.role, "content": m.content} for m in messages]
 
 
-def _normalise(vec: Sequence[float]) -> list[float]:
-    norm = math.sqrt(sum(x * x for x in vec)) or 1.0
-    return [x / norm for x in vec]
-
-
 def _pool(emb) -> list[float]:
     """Return a 1-D vector; mean-pool if the runtime gave per-token rows."""
     if emb and isinstance(emb[0], (list, tuple)):
         return [sum(col) / len(emb) for col in zip(*emb)]
     return list(emb)
-
-
-def _check_schema(obj, schema: dict) -> None:
-    """Minimal check: object type, required keys, enum membership."""
-    if not isinstance(obj, dict):
-        raise JsonOutputError("output is not a JSON object")
-    missing = [k for k in schema.get("required", []) if k not in obj]
-    if missing:
-        raise JsonOutputError(f"missing required keys: {missing}")
-    for key, sub in schema.get("properties", {}).items():
-        if key in obj and "enum" in sub and obj[key] not in sub["enum"]:
-            raise JsonOutputError(f"{key}={obj[key]!r} not in {sub['enum']}")
 
 
 class LlamaCppRuntime:
@@ -149,6 +130,7 @@ class LlamaCppRuntime:
         return len(tokens)
 
     def load_prefix(self, path: Path) -> int:
+        import numpy as np
         from llama_cpp.llama import LlamaState
 
         with path.open("rb") as fh:
