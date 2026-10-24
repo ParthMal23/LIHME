@@ -20,6 +20,9 @@ def main(argv: list[str] | None = None) -> int:
         if name == "fetch-models":
             p.add_argument("--which", nargs="+", choices=("chat", "embed"),
                            default=["chat", "embed"])
+        if name == "seed":
+            p.add_argument("--direct", action="store_true")
+            p.add_argument("--seed-dir", type=Path)
         if name == "restore":
             p.add_argument("path", type=Path)
         if name == "bench":
@@ -63,6 +66,20 @@ def main(argv: list[str] | None = None) -> int:
         except (RuntimeError, ValueError, OSError) as e:
             print(f"lihme {args.command}: {e}", file=sys.stderr)
             return 1
+        return 0
+    if args.command == "seed" and args.direct:
+        from functools import partial
+
+        from lihme.runtime import make_runtime
+        from lihme.seed import default_seed_dir, load_seed_direct
+        from lihme.store.db import connect, migrate
+
+        settings = load_settings()
+        conn = connect(settings.db_path)
+        migrate(conn, None)
+        res = load_seed_direct(conn, partial(make_runtime(settings).embed, kind="document"),
+                               args.seed_dir or default_seed_dir())
+        print(f"seeded {res.sessions} sessions, {res.turns} turns, {res.facts} facts")
         return 0
     print(f"lihme {args.command}: not implemented")
     return 2

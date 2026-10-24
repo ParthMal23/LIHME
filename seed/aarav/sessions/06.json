@@ -1,0 +1,55 @@
+{
+  "session": "06",
+  "client": "seed",
+  "started_at": "2026-06-20T20:00:00+05:30",
+  "turns": [
+    {
+      "role": "user",
+      "content": "Big update: I've moved to Pune for the rest of my degree, in a flat near campus."
+    },
+    {
+      "role": "assistant",
+      "content": "Congratulations on the move. How is it going?"
+    },
+    {
+      "role": "user",
+      "content": "Great so far. Also my CGPA went up to 8.4 after the latest results."
+    },
+    {
+      "role": "assistant",
+      "content": "Well done. How is the internship?"
+    },
+    {
+      "role": "user",
+      "content": "I finished at Brightline Systems and started at Kestrel Labs last week, still backend work."
+    },
+    {
+      "role": "assistant",
+      "content": "Congratulations on the new role. What does a typical day look like?"
+    },
+    {
+      "role": "user",
+      "content": "Up at 6, gym, classes until 4, and I code from 8 to 11 at night."
+    },
+    {
+      "role": "assistant",
+      "content": "That is disciplined."
+    },
+    {
+      "role": "user",
+      "content": "Trying to be! I also visited Goa with Kabir last month, mostly for photos."
+    },
+    {
+      "role": "assistant",
+      "content": "Sounds like a good trip."
+    },
+    {
+      "role": "user",
+      "content": "Thanks for listening. Chat soon."
+    },
+    {
+      "role": "assistant",
+      "content": "Anytime."
+    }
+  ]
+}

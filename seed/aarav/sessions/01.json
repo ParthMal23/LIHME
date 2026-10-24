@@ -1,0 +1,55 @@
+{
+  "session": "01",
+  "client": "seed",
+  "started_at": "2026-02-24T19:00:00+05:30",
+  "turns": [
+    {
+      "role": "user",
+      "content": "Hi! I just set this up. I'm Aarav Mehta, nice to meet you."
+    },
+    {
+      "role": "assistant",
+      "content": "Nice to meet you, Aarav. What would you like me to remember about you?"
+    },
+    {
+      "role": "user",
+      "content": "Mostly study stuff. I'm 21, born on 12 August 2004, and I grew up in Indore."
+    },
+    {
+      "role": "assistant",
+      "content": "Got it. Are you still living in Indore?"
+    },
+    {
+      "role": "user",
+      "content": "Yes, I'm in Indore right now because my classes are online this semester."
+    },
+    {
+      "role": "assistant",
+      "content": "Understood. What are you studying?"
+    },
+    {
+      "role": "user",
+      "content": "I'm doing a B.Tech in Computer Science at Northbridge University in Pune."
+    },
+    {
+      "role": "assistant",
+      "content": "Which year are you in, and how are the grades?"
+    },
+    {
+      "role": "user",
+      "content": "Third year, and my CGPA is 8.1 so far."
+    },
+    {
+      "role": "assistant",
+      "content": "That is solid. Anything else?"
+    },
+    {
+      "role": "user",
+      "content": "Not really, I'm just testing how this works. It's late and I'm already tired."
+    },
+    {
+      "role": "assistant",
+      "content": "No problem, get some rest."
+    }
+  ]
+}

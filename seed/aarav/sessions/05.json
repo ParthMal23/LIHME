@@ -1,0 +1,39 @@
+{
+  "session": "05",
+  "client": "seed",
+  "started_at": "2026-05-02T16:00:00+05:30",
+  "turns": [
+    {
+      "role": "user",
+      "content": "It's so hot today, at least 41 degrees."
+    },
+    {
+      "role": "assistant",
+      "content": "That is intense. Are you staying indoors?"
+    },
+    {
+      "role": "user",
+      "content": "Trying to. The forecast says pre-monsoon showers next week, finally."
+    },
+    {
+      "role": "assistant",
+      "content": "That should cool things down."
+    },
+    {
+      "role": "user",
+      "content": "Yeah, the evenings are nice though, nice and breezy."
+    },
+    {
+      "role": "assistant",
+      "content": "Enjoy the breeze."
+    },
+    {
+      "role": "user",
+      "content": "Will do. Thanks for the chat."
+    },
+    {
+      "role": "assistant",
+      "content": "Any time."
+    }
+  ]
+}

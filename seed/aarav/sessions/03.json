@@ -1,0 +1,63 @@
+{
+  "session": "03",
+  "client": "seed",
+  "started_at": "2026-03-28T20:15:00+05:30",
+  "turns": [
+    {
+      "role": "user",
+      "content": "My sister Diya is 17 and in Class 12 right now."
+    },
+    {
+      "role": "assistant",
+      "content": "Are you two close?"
+    },
+    {
+      "role": "user",
+      "content": "Very. My dad Rakesh is a civil engineer."
+    },
+    {
+      "role": "assistant",
+      "content": "And your mother?"
+    },
+    {
+      "role": "user",
+      "content": "My mom Sunita teaches school, she's a maths teacher."
+    },
+    {
+      "role": "assistant",
+      "content": "Nice family. Anything else about home?"
+    },
+    {
+      "role": "user",
+      "content": "That's about it. Oh, I'm allergic to peanuts, what snacks are safe for a long train ride?"
+    },
+    {
+      "role": "assistant",
+      "content": "Try roasted chickpeas, fruit, or plain biscuits, and check labels for peanut traces."
+    },
+    {
+      "role": "user",
+      "content": "Good call. I'm vegetarian too, so no egg-based snacks."
+    },
+    {
+      "role": "assistant",
+      "content": "Noted. Any food you really love?"
+    },
+    {
+      "role": "user",
+      "content": "Honestly my favorite food is rajma chawal, it's my mom's recipe."
+    },
+    {
+      "role": "assistant",
+      "content": "Classic comfort food."
+    },
+    {
+      "role": "user",
+      "content": "Haha yes. Okay, I should sleep. Good night!"
+    },
+    {
+      "role": "assistant",
+      "content": "Good night, Aarav."
+    }
+  ]
+}

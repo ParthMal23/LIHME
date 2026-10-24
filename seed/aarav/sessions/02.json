@@ -1,0 +1,55 @@
+{
+  "session": "02",
+  "client": "seed",
+  "started_at": "2026-03-10T21:30:00+05:30",
+  "turns": [
+    {
+      "role": "user",
+      "content": "Hey, quick one about my side project. I'm building a recipe-sharing web app called PantryPal."
+    },
+    {
+      "role": "assistant",
+      "content": "Sounds fun. What is the stack?"
+    },
+    {
+      "role": "user",
+      "content": "The backend is Python with FastAPI. I also write Java for college and I'm learning Rust."
+    },
+    {
+      "role": "assistant",
+      "content": "Nice mix. Are you working anywhere?"
+    },
+    {
+      "role": "user",
+      "content": "I'm a software intern at Brightline Systems, mostly backend testing."
+    },
+    {
+      "role": "assistant",
+      "content": "How is that going?"
+    },
+    {
+      "role": "user",
+      "content": "Good so far, though the commute is long. Anyway, how is your day going?"
+    },
+    {
+      "role": "assistant",
+      "content": "I'm doing fine, thanks for asking. What else is on your mind?"
+    },
+    {
+      "role": "user",
+      "content": "Mostly deadlines. My main college project this semester is a compiler for a toy language."
+    },
+    {
+      "role": "assistant",
+      "content": "A compiler is a great way to learn."
+    },
+    {
+      "role": "user",
+      "content": "Yeah it is. Thanks, talk later."
+    },
+    {
+      "role": "assistant",
+      "content": "Good luck with it."
+    }
+  ]
+}

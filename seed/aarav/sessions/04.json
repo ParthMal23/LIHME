@@ -1,0 +1,63 @@
+{
+  "session": "04",
+  "client": "seed",
+  "started_at": "2026-04-15T18:45:00+05:30",
+  "turns": [
+    {
+      "role": "user",
+      "content": "I've been listening to a lot of lo-fi hip hop while I code, it's my favorite music for studying."
+    },
+    {
+      "role": "assistant",
+      "content": "Good focus music. Do you watch anything?"
+    },
+    {
+      "role": "user",
+      "content": "Movies, mostly. My favorite movie is Interstellar. I also play cricket on weekends."
+    },
+    {
+      "role": "assistant",
+      "content": "Do you play in a team?"
+    },
+    {
+      "role": "user",
+      "content": "Just a casual group with my best friend Kabir at the college ground."
+    },
+    {
+      "role": "assistant",
+      "content": "Sounds fun. What do you do in your free time otherwise?"
+    },
+    {
+      "role": "user",
+      "content": "I like photography, mostly street shots, and I read sci-fi novels."
+    },
+    {
+      "role": "assistant",
+      "content": "Do you travel for photos?"
+    },
+    {
+      "role": "user",
+      "content": "Whenever I can, usually by train because it's cheap and I can look out the window."
+    },
+    {
+      "role": "assistant",
+      "content": "Trains are great for that. Any favorite trip?"
+    },
+    {
+      "role": "user",
+      "content": "I visited Jaipur last winter and loved the old city. Anyway, what a long day."
+    },
+    {
+      "role": "assistant",
+      "content": "Jaipur has wonderful architecture."
+    },
+    {
+      "role": "user",
+      "content": "Yeah. Alright, bye for now."
+    },
+    {
+      "role": "assistant",
+      "content": "Bye!"
+    }
+  ]
+}
