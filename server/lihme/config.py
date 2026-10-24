@@ -56,8 +56,8 @@ def load_settings(
     data_dir = Path(raw.get("data_dir", "~/.lihme")).expanduser()
     raw["data_dir"] = data_dir
     raw.setdefault("db_path", data_dir / "lihme.db")
-    raw.setdefault("chat_model_path", data_dir / "models" / "chat.gguf")
-    raw.setdefault("embed_model_path", data_dir / "models" / "embed.gguf")
+    raw.setdefault("chat_model_path", data_dir / "models" / "qwen2.5-3b-instruct-q4_k_m.gguf")
+    raw.setdefault("embed_model_path", data_dir / "models" / "nomic-embed-text-v1.5.Q8_0.gguf")
     raw.setdefault("runtime", "llamacpp")
     for name in _PATH_FIELDS:
         raw[name] = Path(raw[name]).expanduser()
