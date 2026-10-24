@@ -41,37 +41,41 @@ interface TracePanelProps {
 }
 
 const ACTION_LABELS: Record<string, string> = {
-  check_memories: 'Check Memory Store',
-  embed_query: 'Generate Embedding',
-  scan_domains: 'Scan Domain Nodes',
-  select_domain: 'Route to Domain',
-  select_category: 'Route to Category',
-  select_trace: 'Route to Trace',
-  retrieve_episodes: 'Retrieve Episodes',
-  rank_results: 'Rank by Score',
-  flat_fallback: 'Flat Fallback Search',
-  match_domains: 'Match Best Domains',
-  search_subtree: 'Search Subtree',
-  no_memories: 'No Memories',
-  wide_beam_retry: 'Wide Beam Retry',
-  keyword_fallback: 'Keyword Fallback',
+  check_memories:   'CHECK_MEMORY_STORE',
+  embed_query:      'EMBED_QUERY       ',
+  scan_domains:     'SCAN_DOMAINS      ',
+  select_domain:    'SELECT_DOMAIN     ',
+  select_category:  'SELECT_CATEGORY   ',
+  select_trace:     'SELECT_TRACE      ',
+  retrieve_episodes:'RETRIEVE_EPISODES ',
+  rank_results:     'RANK_RESULTS      ',
+  flat_fallback:    'FLAT_FALLBACK     ',
+  match_domains:    'MATCH_DOMAINS     ',
+  search_subtree:   'SEARCH_SUBTREE    ',
+  no_memories:      'NO_MEMORIES       ',
+  wide_beam_retry:  'WIDE_BEAM_RETRY   ',
+  keyword_fallback: 'KEYWORD_FALLBACK  ',
 }
 
 const ACTION_COLORS: Record<string, string> = {
-  check_memories: '#6366f1',
-  embed_query: '#8b5cf6',
-  scan_domains: '#6366f1',
-  select_domain: '#a78bfa',
-  select_category: '#c084fc',
-  select_trace: '#38bdf8',
-  retrieve_episodes: '#22d3ee',
-  match_domains: '#a78bfa',
-  search_subtree: '#38bdf8',
-  rank_results: '#22c55e',
-  flat_fallback: '#f59e0b',
-  no_memories: '#ef4444',
-  wide_beam_retry: '#f59e0b',
-  keyword_fallback: '#fb923c',
+  check_memories:    '#484f58',
+  embed_query:       '#8b949e',
+  scan_domains:      '#58a6ff',
+  select_domain:     '#3fb950',
+  select_category:   '#3fb950',
+  select_trace:      '#3fb950',
+  retrieve_episodes: '#56d364',
+  match_domains:     '#58a6ff',
+  search_subtree:    '#58a6ff',
+  rank_results:      '#56d364',
+  flat_fallback:     '#e3b341',
+  no_memories:       '#f85149',
+  wide_beam_retry:   '#e3b341',
+  keyword_fallback:  '#e3b341',
+}
+
+function padStep(n: number): string {
+  return String(n).padStart(2, '0')
 }
 
 export function TracePanel({ onHighlight, onTreeRefresh }: TracePanelProps) {
@@ -81,6 +85,7 @@ export function TracePanel({ onHighlight, onTreeRefresh }: TracePanelProps) {
   const [currentStep, setCurrentStep] = useState(-1)
   const [playing, setPlaying] = useState(false)
   const timerRef = useRef<number | null>(null)
+  const stepListRef = useRef<HTMLDivElement>(null)
 
   // Cleanup timer on unmount
   useEffect(() => {
@@ -107,7 +112,14 @@ export function TracePanel({ onHighlight, onTreeRefresh }: TracePanelProps) {
     }
   }, [playing, currentStep, traceData])
 
-  // Update highlights based on current step — only show the actual traversal path
+  // Auto-scroll to current step
+  useEffect(() => {
+    if (currentStep < 0 || !stepListRef.current) return
+    const el = stepListRef.current.querySelector(`[data-step="${currentStep}"]`)
+    if (el) el.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+  }, [currentStep])
+
+  // Update highlights based on current step
   useEffect(() => {
     if (!traceData || currentStep < 0) {
       onHighlight(new Set())
@@ -116,8 +128,6 @@ export function TracePanel({ onHighlight, onTreeRefresh }: TracePanelProps) {
 
     const step = traceData.steps[currentStep]
     const ids = new Set<string>()
-
-    // Progressive highlighting — each level lights up the selected node
 
     if (step.action === 'select_domain' && step.selected) {
       step.selected.forEach(d => ids.add(String(d.id)))
@@ -169,7 +179,7 @@ export function TracePanel({ onHighlight, onTreeRefresh }: TracePanelProps) {
       setTraceData(data)
       onTreeRefresh()
     } catch (err) {
-      console.error('Trace failed:', err)
+      void err
     } finally {
       setLoading(false)
     }
@@ -177,7 +187,9 @@ export function TracePanel({ onHighlight, onTreeRefresh }: TracePanelProps) {
 
   const startPlayback = () => {
     if (!traceData) return
-    setCurrentStep(0)
+    if (currentStep < 0) {
+      setCurrentStep(0)
+    }
     setPlaying(true)
   }
 
@@ -198,158 +210,303 @@ export function TracePanel({ onHighlight, onTreeRefresh }: TracePanelProps) {
     setCurrentStep(prev => Math.max(prev - 1, 0))
   }
 
+  const totalSteps = traceData?.steps.length ?? 0
+  const displayStep = currentStep >= 0 ? currentStep + 1 : 0
+
   return (
-    <div className="w-80 border-l border-zinc-800 bg-zinc-950 flex flex-col">
-      {/* Header */}
-      <div className="p-4 border-b border-zinc-800">
-        <h3 className="text-sm font-semibold text-zinc-200 mb-3">Retrieval Trace</h3>
-        <div className="flex gap-2">
+    <div style={{
+      display: 'flex',
+      flexDirection: 'column',
+      height: '100%',
+      background: 'var(--surface)',
+      fontFamily: 'var(--font)',
+    }}>
+      {/* Header row */}
+      <div style={{
+        display: 'flex',
+        alignItems: 'center',
+        gap: 12,
+        padding: '6px 12px',
+        borderBottom: '1px solid var(--border-dim)',
+        flexShrink: 0,
+      }}>
+        <span style={{
+          fontSize: 9,
+          fontWeight: 700,
+          letterSpacing: '0.12em',
+          color: 'var(--dim)',
+          textTransform: 'uppercase',
+        }}>
+          RETRIEVAL TRACE
+        </span>
+
+        {/* Query input */}
+        <div style={{ flex: 1, display: 'flex', alignItems: 'center', gap: 6 }}>
+          <span style={{ color: 'var(--green)', fontSize: 11, fontWeight: 700 }}>&gt;</span>
           <input
             type="text"
             value={query}
             onChange={e => setQuery(e.target.value)}
             onKeyDown={e => e.key === 'Enter' && runTrace()}
-            placeholder="Enter a query..."
-            className="flex-1 bg-zinc-900 border border-zinc-700 rounded-lg px-3 py-2 text-xs text-zinc-100 placeholder-zinc-500 focus:outline-none focus:border-indigo-500"
+            placeholder="enter a query..."
+            style={{
+              flex: 1,
+              background: 'transparent',
+              border: 'none',
+              outline: 'none',
+              fontFamily: 'var(--font)',
+              fontSize: 11,
+              color: 'var(--green-hi)',
+              caretColor: 'var(--green)',
+            }}
           />
           <button
             onClick={runTrace}
             disabled={loading || !query.trim()}
-            className="bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white px-3 py-2 rounded-lg text-xs font-medium transition-colors"
+            style={{
+              background: 'transparent',
+              border: '1px solid var(--green)',
+              color: 'var(--green)',
+              fontFamily: 'var(--font)',
+              fontSize: 9,
+              fontWeight: 700,
+              letterSpacing: '0.1em',
+              padding: '2px 8px',
+              borderRadius: 2,
+              cursor: loading || !query.trim() ? 'not-allowed' : 'pointer',
+              opacity: loading || !query.trim() ? 0.4 : 1,
+              transition: 'all 0.2s ease',
+            }}
           >
-            {loading ? '...' : 'Trace'}
+            {loading ? '...' : 'RUN'}
           </button>
         </div>
-      </div>
 
-      {/* Playback controls */}
-      {traceData && (
-        <div className="px-4 py-2 border-b border-zinc-800 flex items-center gap-2">
-          <button
-            onClick={stepBackward}
-            disabled={currentStep <= 0}
-            className="text-zinc-400 hover:text-zinc-100 disabled:opacity-30 text-xs px-2 py-1"
-          >
-            Prev
-          </button>
-          <button
-            onClick={playing ? () => setPlaying(false) : startPlayback}
-            className="bg-amber-600 hover:bg-amber-500 text-white text-xs px-3 py-1 rounded font-medium"
-          >
-            {playing ? 'Pause' : currentStep >= 0 ? 'Resume' : 'Play'}
-          </button>
-          <button
-            onClick={stepForward}
-            disabled={!traceData || currentStep >= traceData.steps.length - 1}
-            className="text-zinc-400 hover:text-zinc-100 disabled:opacity-30 text-xs px-2 py-1"
-          >
-            Next
-          </button>
-          <button
-            onClick={resetPlayback}
-            className="text-zinc-500 hover:text-zinc-300 text-xs px-2 py-1 ml-auto"
-          >
-            Reset
-          </button>
-          <span className="text-[10px] text-zinc-600">
-            {currentStep >= 0 ? currentStep + 1 : 0}/{traceData.steps.length}
-          </span>
-        </div>
-      )}
-
-      {/* Steps */}
-      <div className="flex-1 overflow-y-auto p-4 space-y-2">
+        {/* Playback controls */}
         {traceData && (
-          <>
-            <div className="text-[10px] text-zinc-600 mb-2">
-              Route: <span className="text-zinc-400 font-medium">{traceData.route}</span>
-            </div>
-            {traceData.steps.map((step, i) => (
-              <div
-                key={step.step}
-                className={`
-                  rounded-lg border p-3 text-xs transition-all duration-300 cursor-pointer
-                  ${i === currentStep
-                    ? 'border-amber-500 bg-amber-500/10'
-                    : i < currentStep
-                      ? 'border-zinc-700 bg-zinc-900/50 opacity-60'
-                      : 'border-zinc-800 bg-zinc-900/30 opacity-40'
-                  }
-                `}
-                onClick={() => {
-                  setPlaying(false)
-                  setCurrentStep(i)
-                }}
-              >
-                <div className="flex items-center gap-2 mb-1">
-                  <span
-                    className="w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-bold text-white"
-                    style={{ background: ACTION_COLORS[step.action] || '#666' }}
-                  >
-                    {step.step}
-                  </span>
-                  <span className="text-zinc-300 font-medium">
-                    {ACTION_LABELS[step.action] || step.action}
-                  </span>
-                </div>
-
-                {step.detail && (
-                  <p className="text-zinc-500 text-[11px] ml-7">{step.detail}</p>
-                )}
-
-                {(step.action === 'select_domain' || step.action === 'match_domains') && step.candidates && (
-                  <div className="ml-7 mt-1 space-y-0.5">
-                    {step.candidates.map(c => {
-                      const isSelected = step.selected?.some(s => s.id === c.id)
-                      return (
-                        <div
-                          key={c.id}
-                          className={`text-[10px] ${
-                            isSelected ? 'text-green-400 font-medium' : 'text-zinc-600 line-through'
-                          }`}
-                        >
-                          {isSelected ? '-> ' : '   '}
-                          {c.label} (dist: {c.distance})
-                          {!isSelected && ' [rejected]'}
-                        </div>
-                      )
-                    })}
-                  </div>
-                )}
-
-                {step.action === 'search_subtree' && step.hits && (
-                  <div className="ml-7 mt-1 space-y-0.5">
-                    <div className="text-[10px] text-indigo-400">
-                      Domain: {step.domain_label} ({step.episodes_in_subtree} episodes)
-                    </div>
-                    {step.hits.map(h => (
-                      <div key={h.id} className="text-[10px] text-zinc-400 truncate">
-                        {h.content} (score: {h.score})
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                {step.action === 'rank_results' && step.results && (
-                  <div className="ml-7 mt-1 space-y-0.5">
-                    {step.results.map((r, j) => (
-                      <div key={r.id} className="text-[10px] text-emerald-400 truncate">
-                        {j + 1}. {r.content} (score: {r.score})
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            ))}
-          </>
-        )}
-
-        {!traceData && !loading && (
-          <div className="text-zinc-600 text-xs text-center mt-8">
-            Enter a query to trace how retrieval navigates the memory tree step by step.
+          <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+            <CtrlBtn onClick={stepBackward} disabled={currentStep <= 0}>[&#9664;]</CtrlBtn>
+            <CtrlBtn
+              onClick={playing ? () => setPlaying(false) : startPlayback}
+              highlight
+            >
+              {playing ? '[&#9646;&#9646; PAUSE]' : '[&#9654;&#9654; PLAY]'}
+            </CtrlBtn>
+            <CtrlBtn onClick={stepForward} disabled={!traceData || currentStep >= totalSteps - 1}>[&#9654;]</CtrlBtn>
+            <CtrlBtn onClick={resetPlayback}>[&#10005; RESET]</CtrlBtn>
+            <span style={{
+              fontSize: 9,
+              color: 'var(--dim)',
+              letterSpacing: '0.04em',
+              padding: '0 4px',
+            }}>
+              [{padStep(displayStep)}/{padStep(totalSteps)}]
+            </span>
           </div>
         )}
       </div>
+
+      {/* Step list */}
+      <div
+        ref={stepListRef}
+        style={{
+          flex: 1,
+          overflowY: 'auto',
+          padding: '6px 0',
+        }}
+      >
+        {!traceData && !loading && (
+          <div style={{
+            padding: '20px 16px',
+            color: 'var(--dim)',
+            fontSize: 10,
+          }}>
+            <span>&gt; enter a query to trace retrieval</span>
+            <span style={{ animation: 'blink 1s step-end infinite', display: 'inline-block' }}>_</span>
+          </div>
+        )}
+
+        {traceData && (
+          <>
+            {/* Route info */}
+            <div style={{
+              padding: '4px 12px 6px',
+              fontSize: 9,
+              letterSpacing: '0.06em',
+              color: 'rgba(227,179,65,0.6)',
+              borderBottom: '1px solid var(--border-dim)',
+              marginBottom: 4,
+            }}>
+              ROUTE: <span style={{ color: 'var(--amber)' }}>{traceData.route}</span>
+            </div>
+
+            {/* Steps */}
+            {traceData.steps.map((step, i) => {
+              const isCurrent = i === currentStep
+              const isPast = i < currentStep
+              const color = ACTION_COLORS[step.action] ?? '#8b949e'
+              const label = ACTION_LABELS[step.action] ?? step.action.toUpperCase().padEnd(18)
+
+              let rowOpacity = 1
+              if (currentStep >= 0) {
+                if (isCurrent) rowOpacity = 1
+                else if (isPast) rowOpacity = 0.5
+                else rowOpacity = 0.3
+              }
+
+              return (
+                <div
+                  key={step.step}
+                  data-step={i}
+                  onClick={() => { setPlaying(false); setCurrentStep(i) }}
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 3,
+                    padding: '4px 12px',
+                    cursor: 'pointer',
+                    opacity: rowOpacity,
+                    borderLeft: isCurrent ? `2px solid ${color}` : '2px solid transparent',
+                    background: isCurrent ? 'rgba(63,185,80,0.05)' : 'transparent',
+                    transition: 'all 0.2s ease',
+                  }}
+                >
+                  {/* Main line */}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <span style={{
+                      fontSize: 9,
+                      fontWeight: 700,
+                      color: isCurrent ? color : 'var(--dim)',
+                      background: isCurrent ? `${color}20` : 'transparent',
+                      border: `1px solid ${isCurrent ? color : 'var(--border-dim)'}`,
+                      padding: '1px 4px',
+                      borderRadius: 2,
+                      letterSpacing: '0.04em',
+                      minWidth: 28,
+                      textAlign: 'center',
+                      flexShrink: 0,
+                    }}>
+                      {padStep(step.step)}
+                    </span>
+                    <span style={{
+                      fontSize: 10,
+                      fontWeight: 600,
+                      color: isCurrent ? color : 'var(--muted)',
+                      letterSpacing: '0.04em',
+                      fontVariantNumeric: 'tabular-nums',
+                    }}>
+                      {label}
+                    </span>
+                    {step.detail && (
+                      <span style={{ fontSize: 9, color: 'var(--dim)', marginLeft: 4 }}>
+                        {step.detail}
+                      </span>
+                    )}
+                  </div>
+
+                  {/* Candidates for select_domain / match_domains */}
+                  {(step.action === 'select_domain' || step.action === 'match_domains') &&
+                    step.candidates && isCurrent && (
+                    <div style={{ paddingLeft: 36, display: 'flex', flexDirection: 'column', gap: 1 }}>
+                      {step.candidates.map(c => {
+                        const isSelected = step.selected?.some(s => s.id === c.id)
+                        return (
+                          <div key={c.id} style={{
+                            fontSize: 9,
+                            color: isSelected ? 'var(--green)' : 'var(--dim)',
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: 4,
+                          }}>
+                            <span>{isSelected ? '\u2192' : '\u2717'}</span>
+                            <span>{c.label}</span>
+                            <span style={{ color: 'var(--border)' }}>(dist: {c.distance})</span>
+                          </div>
+                        )
+                      })}
+                    </div>
+                  )}
+
+                  {/* Search subtree hits */}
+                  {step.action === 'search_subtree' && step.hits && isCurrent && (
+                    <div style={{ paddingLeft: 36, display: 'flex', flexDirection: 'column', gap: 1 }}>
+                      <div style={{ fontSize: 9, color: 'var(--cyan)' }}>
+                        domain: {step.domain_label} ({step.episodes_in_subtree} eps)
+                      </div>
+                      {step.hits.map(h => (
+                        <div key={h.id} style={{
+                          fontSize: 9,
+                          color: 'var(--muted)',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                          maxWidth: 320,
+                        }}>
+                          {h.content} <span style={{ color: 'var(--dim)' }}>(score: {h.score})</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* Rank results */}
+                  {step.action === 'rank_results' && step.results && isCurrent && (
+                    <div style={{ paddingLeft: 36, display: 'flex', flexDirection: 'column', gap: 1 }}>
+                      {step.results.map((r, j) => (
+                        <div key={r.id} style={{
+                          fontSize: 9,
+                          color: 'var(--green)',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                          maxWidth: 320,
+                        }}>
+                          {j + 1}. {r.content}{' '}
+                          <span style={{ color: 'var(--dim)' }}>(score: {r.score})</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )
+            })}
+          </>
+        )}
+      </div>
     </div>
+  )
+}
+
+/* ─── Small helper component ─────────────────────────────────────────────── */
+interface CtrlBtnProps {
+  onClick: () => void
+  disabled?: boolean
+  highlight?: boolean
+  children: React.ReactNode
+}
+
+function CtrlBtn({ onClick, disabled = false, highlight = false, children }: CtrlBtnProps) {
+  return (
+    <button
+      onClick={onClick}
+      disabled={disabled}
+      style={{
+        background: 'transparent',
+        border: 'none',
+        fontFamily: 'var(--font)',
+        fontSize: 9,
+        fontWeight: 600,
+        letterSpacing: '0.06em',
+        color: disabled
+          ? 'var(--border)'
+          : highlight
+            ? 'var(--green)'
+            : 'var(--muted)',
+        cursor: disabled ? 'not-allowed' : 'pointer',
+        padding: '2px 4px',
+        transition: 'color 0.15s ease',
+      }}
+      // eslint-disable-next-line react/no-danger
+      dangerouslySetInnerHTML={{ __html: String(children) }}
+    />
   )
 }

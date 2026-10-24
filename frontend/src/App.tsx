@@ -4,12 +4,44 @@ import { TreeView } from './components/TreeView'
 interface Message {
   role: 'user' | 'assistant'
   content: string
+  memoriesUsed?: number
+  ts?: string
 }
 
-type Tab = 'chat' | 'tree'
+interface Command {
+  name: string
+  description: string
+  glyph: string
+  action: 'send' | 'clear' | 'help' | 'reset' | 'search'
+}
+
+const COMMANDS: Command[] = [
+  { name: '/remember', description: 'store a fact into memory',      glyph: '◈', action: 'search' },
+  { name: '/update',   description: 'update an existing memory',     glyph: '↺', action: 'search' },
+  { name: '/delete',   description: 'delete a matching memory',      glyph: '⌫', action: 'search' },
+  { name: '/recall',   description: 'search and return memories',    glyph: '⌕', action: 'search' },
+  { name: '/clear',    description: 'wipe chat history',             glyph: '✕', action: 'clear'  },
+  { name: '/reset',    description: 'start a new session',           glyph: '⏻', action: 'reset'  },
+  { name: '/help',     description: 'show available commands',       glyph: '?', action: 'help'   },
+]
 
 function generateSessionId() {
   return `session-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+}
+
+function ThinkingMsg() {
+  return (
+    <div className="msg-ai">
+      <div className="msg-meta">
+        <span className="msg-tag" style={{ color: 'var(--cyan)', border: '1px solid rgba(88,166,255,0.3)' }}>
+          [LIHME]
+        </span>
+      </div>
+      <div className="msg-content">
+        <span className="thinking">processing</span>
+      </div>
+    </div>
+  )
 }
 
 function App() {
@@ -19,24 +51,76 @@ function App() {
   const [memoryCount, setMemoryCount] = useState(0)
   const [treeRefreshKey, setTreeRefreshKey] = useState(0)
   const [sessionId, setSessionId] = useState(generateSessionId)
-  const [activeTab, setActiveTab] = useState<Tab>('chat')
+  const [cmdIndex, setCmdIndex] = useState(0)
   const messagesEndRef = useRef<HTMLDivElement>(null)
+  const inputRef = useRef<HTMLTextAreaElement>(null)
+
+  // Derived: show palette when input starts with /
+  const cmdFilter = input.startsWith('/')
+    ? input.slice(1).toLowerCase()
+    : null
+  const filteredCmds = cmdFilter !== null
+    ? COMMANDS.filter(c => c.name.slice(1).startsWith(cmdFilter))
+    : []
+  const showPalette = cmdFilter !== null && filteredCmds.length > 0
+
+  // Reset selection when filter changes
+  useEffect(() => {
+    setCmdIndex(0)
+  }, [cmdFilter])
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
-  }, [messages])
+  }, [messages, loading])
 
-  const startNewSession = () => {
-    setSessionId(generateSessionId())
-    setMessages([])
-    setInput('')
+  const applyCommand = (cmd: Command) => {
+    if (cmd.action === 'clear') {
+      setMessages([])
+      setInput('')
+      return
+    }
+    if (cmd.action === 'reset') {
+      setMessages([])
+      setSessionId(generateSessionId())
+      setMemoryCount(0)
+      setTreeRefreshKey(prev => prev + 1)
+      setInput('')
+      return
+    }
+    if (cmd.action === 'help') {
+      const helpText = COMMANDS.map(c => `  ${c.name.padEnd(10)} — ${c.description}`).join('\n')
+      const ts = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+      setMessages(prev => [...prev, {
+        role: 'assistant',
+        content: `Available commands:\n${helpText}`,
+        ts,
+      }])
+      setInput('')
+      return
+    }
+    if (cmd.action === 'search') {
+      setInput(cmd.name + ' ')
+      inputRef.current?.focus()
+      return
+    }
+    // 'send' — pass command as message
+    setInput(cmd.name)
+    inputRef.current?.focus()
   }
 
   const sendMessage = async () => {
     const trimmed = input.trim()
     if (!trimmed || loading) return
 
-    const userMsg: Message = { role: 'user', content: trimmed }
+    // Handle slash commands that map to local actions
+    const matchedCmd = COMMANDS.find(c => trimmed === c.name && c.action !== 'send')
+    if (matchedCmd) {
+      applyCommand(matchedCmd)
+      return
+    }
+
+    const ts = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+    const userMsg: Message = { role: 'user', content: trimmed, ts }
     setMessages(prev => [...prev, userMsg])
     setInput('')
     setLoading(true)
@@ -48,14 +132,21 @@ function App() {
         body: JSON.stringify({ message: trimmed, session_id: sessionId }),
       })
       const data = await res.json()
-      const assistantMsg: Message = { role: 'assistant', content: data.reply }
+      const aiTs = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+      const assistantMsg: Message = {
+        role: 'assistant',
+        content: data.reply,
+        memoriesUsed: data.memories_used,
+        ts: aiTs,
+      }
       setMessages(prev => [...prev, assistantMsg])
       setMemoryCount(data.memories_used)
       setTreeRefreshKey(prev => prev + 1)
     } catch {
+      const errTs = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
       setMessages(prev => [
         ...prev,
-        { role: 'assistant', content: 'Error: Could not reach the server.' },
+        { role: 'assistant', content: 'Error: Could not reach the server.', ts: errTs },
       ])
     } finally {
       setLoading(false)
@@ -63,6 +154,33 @@ function App() {
   }
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (showPalette) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault()
+        setCmdIndex(i => (i + 1) % filteredCmds.length)
+        return
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault()
+        setCmdIndex(i => (i - 1 + filteredCmds.length) % filteredCmds.length)
+        return
+      }
+      if (e.key === 'Enter') {
+        e.preventDefault()
+        applyCommand(filteredCmds[cmdIndex])
+        return
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        setInput('')
+        return
+      }
+      if (e.key === 'Tab') {
+        e.preventDefault()
+        setInput(filteredCmds[cmdIndex].name)
+        return
+      }
+    }
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault()
       sendMessage()
@@ -70,122 +188,162 @@ function App() {
   }
 
   return (
-    <div className="flex flex-col h-screen">
-      {/* Header */}
-      <header className="flex items-center justify-between px-6 py-3 border-b border-zinc-800 shrink-0">
-        <div className="flex items-center gap-6">
-          <div>
-            <h1 className="text-xl font-semibold text-zinc-100">LIHME</h1>
-            <p className="text-xs text-zinc-500">Local Hierarchical Memory Engine</p>
-          </div>
+    <div className="terminal-root">
+      {/* Scanline overlay */}
+      <div className="scanlines" />
 
-          {/* Tab switcher */}
-          <div className="flex bg-zinc-900 rounded-lg p-0.5 border border-zinc-800">
-            <button
-              onClick={() => setActiveTab('chat')}
-              className={`px-4 py-1.5 rounded-md text-xs font-medium transition-colors ${
-                activeTab === 'chat'
-                  ? 'bg-indigo-600 text-white'
-                  : 'text-zinc-400 hover:text-zinc-200'
-              }`}
-            >
-              Chat
-            </button>
-            <button
-              onClick={() => setActiveTab('tree')}
-              className={`px-4 py-1.5 rounded-md text-xs font-medium transition-colors ${
-                activeTab === 'tree'
-                  ? 'bg-indigo-600 text-white'
-                  : 'text-zinc-400 hover:text-zinc-200'
-              }`}
-            >
-              Memory Tree
-            </button>
+      {/* Titlebar */}
+      <div className="titlebar">
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+          <div className="wm-dots">
+            <div className="wm-dot" style={{ background: 'var(--red)' }} />
+            <div className="wm-dot" style={{ background: 'var(--amber)' }} />
+            <div className="wm-dot" style={{ background: 'var(--green)' }} />
           </div>
+          <span style={{ color: 'var(--text)', fontWeight: 600, fontSize: 12, letterSpacing: '0.08em' }}>
+            LIHME
+          </span>
+          <span style={{ color: 'var(--dim)', fontSize: 11 }}>//</span>
+          <span style={{ color: 'var(--muted)', fontSize: 11, letterSpacing: '0.04em' }}>
+            memory-engine v1.0
+          </span>
         </div>
-
-        <div className="flex items-center gap-3">
-          <div className="text-xs text-zinc-500 bg-zinc-800/50 px-3 py-1.5 rounded-full">
-            {memoryCount} memories
-          </div>
-          {activeTab === 'chat' && (
-            <button
-              onClick={startNewSession}
-              className="text-xs text-zinc-400 hover:text-zinc-100 bg-zinc-800 hover:bg-zinc-700 px-3 py-1.5 rounded-full transition-colors"
-            >
-              New Session
-            </button>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <span style={{ color: 'var(--dim)', fontSize: 10, letterSpacing: '0.06em' }}>session</span>
+          <span style={{ color: 'var(--green)', fontSize: 10, letterSpacing: '0.04em' }}>
+            {sessionId.slice(0, 28)}
+          </span>
+          {memoryCount > 0 && (
+            <span className="mem-badge">
+              {memoryCount} mem
+            </span>
           )}
         </div>
-      </header>
+      </div>
 
-      {/* Content */}
-      {activeTab === 'chat' ? (
-        <div className="flex-1 flex flex-col max-w-3xl w-full mx-auto overflow-hidden">
+      {/* App body */}
+      <div className="app-body">
+        {/* Chat column */}
+        <div className="chat-col">
           {/* Messages */}
-          <div className="flex-1 overflow-y-auto px-6 py-4 space-y-4">
+          <div className="messages">
             {messages.length === 0 && (
-              <div className="flex flex-col items-center justify-center h-full gap-2">
-                <p className="text-zinc-600 text-sm">
-                  Start a conversation. Your AI will remember what matters.
-                </p>
-                <p className="text-zinc-700 text-xs">
-                  Session: {sessionId.slice(0, 20)}...
-                </p>
-              </div>
-            )}
-            {messages.map((msg, i) => (
-              <div
-                key={i}
-                className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
-              >
-                <div
-                  className={`max-w-[80%] px-4 py-2.5 rounded-2xl text-sm leading-relaxed whitespace-pre-wrap ${
-                    msg.role === 'user'
-                      ? 'bg-indigo-600 text-white rounded-br-md'
-                      : 'bg-zinc-800 text-zinc-200 rounded-bl-md'
-                  }`}
-                >
-                  {msg.content}
+              <div style={{
+                flex: 1,
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 8,
+                padding: '40px 16px',
+              }}>
+                <div style={{ color: 'var(--green)', fontSize: 11, opacity: 0.6, letterSpacing: '0.06em' }}>
+                  LIHME // LOCAL-FIRST HIERARCHICAL MEMORY ENGINE
                 </div>
-              </div>
-            ))}
-            {loading && (
-              <div className="flex justify-start">
-                <div className="bg-zinc-800 text-zinc-400 px-4 py-2.5 rounded-2xl rounded-bl-md text-sm">
-                  <span className="animate-pulse">Thinking...</span>
+                <div style={{ color: 'var(--dim)', fontSize: 10, textAlign: 'center', lineHeight: 1.8 }}>
+                  Start a conversation.<br />
+                  Your AI will remember what matters.
+                </div>
+                <div style={{ color: 'var(--border)', fontSize: 9, marginTop: 8 }}>
+                  &gt; awaiting input_
+                  <span style={{ animation: 'blink 1s step-end infinite', display: 'inline-block' }}>█</span>
                 </div>
               </div>
             )}
+
+            {messages.map((msg, i) => {
+              if (msg.role === 'user') {
+                return (
+                  <div key={i} className="msg-user">
+                    <div className="msg-meta">
+                      <span className="msg-tag" style={{ color: 'var(--green)', border: '1px solid rgba(63,185,80,0.3)' }}>
+                        &gt; YOU
+                      </span>
+                      {msg.ts && <span className="msg-ts">{msg.ts}</span>}
+                    </div>
+                    <div className="msg-content user-content">{msg.content}</div>
+                  </div>
+                )
+              }
+              return (
+                <div key={i} className="msg-ai">
+                  <div className="msg-meta">
+                    <span className="msg-tag" style={{ color: 'var(--cyan)', border: '1px solid rgba(88,166,255,0.3)' }}>
+                      [LIHME]
+                    </span>
+                    {msg.ts && <span className="msg-ts">{msg.ts}</span>}
+                    {msg.memoriesUsed != null && msg.memoriesUsed > 0 && (
+                      <span className="mem-badge">
+                        &#10216; {msg.memoriesUsed} mem &#10217;
+                      </span>
+                    )}
+                  </div>
+                  <div className="msg-content ai-content">{msg.content}</div>
+                </div>
+              )
+            })}
+
+            {loading && <ThinkingMsg />}
             <div ref={messagesEndRef} />
           </div>
 
-          {/* Input */}
-          <div className="px-6 py-4 border-t border-zinc-800">
-            <div className="flex gap-3">
-              <textarea
-                value={input}
-                onChange={e => setInput(e.target.value)}
-                onKeyDown={handleKeyDown}
-                placeholder="Type a message..."
-                rows={1}
-                className="flex-1 bg-zinc-800/50 border border-zinc-700 rounded-xl px-4 py-3 text-sm text-zinc-100 placeholder-zinc-500 resize-none focus:outline-none focus:border-indigo-500 transition-colors"
-              />
-              <button
-                onClick={sendMessage}
-                disabled={loading || !input.trim()}
-                className="bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 disabled:hover:bg-indigo-600 text-white px-5 py-3 rounded-xl text-sm font-medium transition-colors"
-              >
-                Send
-              </button>
+          {/* Command palette */}
+          {showPalette && (
+            <div className="cmd-palette">
+              <div className="cmd-palette-header">
+                <span className="cmd-palette-hint">↑↓ navigate · Enter select · Tab complete · Esc dismiss</span>
+              </div>
+              {filteredCmds.map((cmd, i) => (
+                <div
+                  key={cmd.name}
+                  className={`cmd-item${i === cmdIndex ? ' cmd-item-active' : ''}`}
+                  onMouseEnter={() => setCmdIndex(i)}
+                  onMouseDown={e => { e.preventDefault(); applyCommand(cmd) }}
+                >
+                  <span className="cmd-glyph">{cmd.glyph}</span>
+                  <span className="cmd-name">{cmd.name}</span>
+                  <span className="cmd-desc">{cmd.description}</span>
+                </div>
+              ))}
             </div>
+          )}
+
+          {/* Input row */}
+          <div className="chat-input-row">
+            <span className="prompt-sym">$</span>
+            <textarea
+              ref={inputRef}
+              value={input}
+              onChange={e => setInput(e.target.value)}
+              onKeyDown={handleKeyDown}
+              placeholder="type a message or / for commands..."
+              rows={1}
+              className="chat-input"
+              style={{ minHeight: 36 }}
+            />
+            <button
+              onClick={sendMessage}
+              disabled={loading || !input.trim()}
+              className="send-btn"
+            >
+              EXEC
+            </button>
           </div>
         </div>
-      ) : (
-        <div className="flex-1 overflow-hidden">
+
+        {/* Divider */}
+        <div className="col-divider" />
+
+        {/* Tree column */}
+        <div className="tree-col">
           <TreeView refreshKey={treeRefreshKey} />
         </div>
-      )}
+      </div>
+
+      {/* Status bar */}
+      <div className="statusbar">
+        LIHME v1.0&nbsp;&nbsp;|&nbsp;&nbsp;LOCAL-FIRST · CPU-ONLY&nbsp;&nbsp;|&nbsp;&nbsp;qwen2.5:7b + nomic-embed-text&nbsp;&nbsp;|&nbsp;&nbsp;&#9679; ONLINE
+      </div>
     </div>
   )
 }
