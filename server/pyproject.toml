@@ -29,3 +29,6 @@ include = ["lihme*"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 markers = ["slow: slow tests (real models, benchmarks)"]
+
+[tool.setuptools.package-data]
+"lihme.store" = ["migrations/*.sql"]
