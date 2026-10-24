@@ -1,6 +1,7 @@
 """Fact repository: add, supersede, retire, delete (with purge), list, history, similar."""
 
 from collections.abc import Sequence
+from dataclasses import replace
 
 import sqlite_vec
 
@@ -59,7 +60,7 @@ def supersede_fact(conn, embed: DocEmbedder, old_id: int, fact: FactInput,
     _check_creator(created_by)
     vec = embed([fact.statement])[0]
     with transaction(conn):
-        old = conn.execute("SELECT status FROM facts WHERE id = ?", (old_id,)).fetchone()
+        old = conn.execute("SELECT status, topic_id FROM facts WHERE id = ?", (old_id,)).fetchone()
         if old is None:
             raise KeyError(f"fact {old_id} not found")
         if old["status"] != "active":
@@ -67,6 +68,8 @@ def supersede_fact(conn, embed: DocEmbedder, old_id: int, fact: FactInput,
         now = now_iso()
         conn.execute("UPDATE facts SET status='retired', valid_to=?, updated_at=? WHERE id=?",
                      (now, now, old_id))
+        if fact.topic_id is None:
+            fact = replace(fact, topic_id=old["topic_id"])
         return _insert(conn, vec, fact, source_turn_ids, created_by, old_id)
 
 

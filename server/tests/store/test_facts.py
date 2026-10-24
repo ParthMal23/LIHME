@@ -63,3 +63,13 @@ def test_validation_and_recall(conn, embed):
     f = add_fact(conn, embed, _fi("u", "a", "v"), [], "mcp")
     mark_recalled(conn, [f])
     assert get_fact(conn, f).last_recalled_at
+
+
+def test_supersede_inherits_topic_when_none(conn, embed):
+    from lihme.store.topics import get_or_create_path
+
+    tid = get_or_create_path(conn, ["life", "places"])
+    old = add_fact(conn, embed, FactInput("user", "city", "Indore", "text", "In Indore", 0.5,
+                                          topic_id=tid), [], "user")
+    new = supersede_fact(conn, embed, old, _fi("user", "city", "Pune"), [], "user")
+    assert get_fact(conn, new).topic_id == tid
