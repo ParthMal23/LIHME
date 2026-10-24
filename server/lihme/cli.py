@@ -20,6 +20,8 @@ def main(argv: list[str] | None = None) -> int:
         if name == "fetch-models":
             p.add_argument("--which", nargs="+", choices=("chat", "embed"),
                            default=["chat", "embed"])
+        if name == "restore":
+            p.add_argument("path", type=Path)
         if name == "bench":
             p.add_argument("--runtime", choices=("llamacpp", "ollama"))
             p.add_argument("--prompt-tokens", type=int, default=1000)
@@ -47,6 +49,20 @@ def main(argv: list[str] | None = None) -> int:
         append_row(out, res, runtime=settings.runtime, model=runtime.model_id,
                    n_threads=settings.n_threads, prompt_tokens=args.prompt_tokens)
         print(f"{res} -> {out}")
+        return 0
+    if args.command in ("backup", "restore"):
+        from lihme.store.backup import backup, restore
+
+        settings = load_settings()
+        try:
+            if args.command == "backup":
+                print(backup(settings.db_path, settings.data_dir / "backups", settings.backups_keep))
+            else:
+                restore(args.path, settings.db_path)
+                print(f"restored {args.path} -> {settings.db_path}")
+        except (RuntimeError, ValueError, OSError) as e:
+            print(f"lihme {args.command}: {e}", file=sys.stderr)
+            return 1
         return 0
     print(f"lihme {args.command}: not implemented")
     return 2
