@@ -1,9 +1,29 @@
+# Python
 __pycache__/
 *.pyc
-*.db
-data/
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+
+# Node
 node_modules/
 dist/
-.env
-*.egg-info/
 .vite/
+
+# Local data and secrets
+*.db
+*.db-wal
+*.db-shm
+data/
+.env
+
+# Runtime output
+*.log
+*.err
+*.pid
+
+# Editor and tooling
+.vscode/
+.idea/
+.claude/
