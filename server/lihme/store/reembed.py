@@ -1,7 +1,10 @@
 """Re-embed every fact and turn with a new embedding model, atomically."""
 
+from pathlib import Path
+
 import sqlite_vec
 
+from lihme.store.backup import backup
 from lihme.store.db import now_iso, transaction
 from lihme.store.models import DocEmbedder
 
@@ -25,8 +28,11 @@ def _embed_all(rows, embed: DocEmbedder) -> list[tuple[int, bytes]]:
     return out
 
 
-def reembed_all(conn, embed: DocEmbedder, model_id: str) -> None:
-    """Caller must back up first (see lihme.store.backup.backup)."""
+def reembed_all(conn, embed: DocEmbedder, model_id: str, backups_dir: Path, keep: int) -> None:
+    """Back up, then rebuild both vec tables with `embed`. Assumes the server is
+    stopped (no concurrent writers): rows written between the read and the swap are lost."""
+    db_file = conn.execute("PRAGMA database_list").fetchone()["file"]
+    backup(Path(db_file), backups_dir, keep)  # before computing or BEGIN
     facts = [tuple(r) for r in conn.execute(
         "SELECT id, statement FROM facts WHERE status != 'deleted' ORDER BY id")]
     turns = [tuple(r) for r in conn.execute(

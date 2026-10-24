@@ -58,6 +58,31 @@ def test_restore_removes_stale_wal(conn, embed, tmp_path):
     assert fid not in [f.id for f in list_facts(c2, status="retired")]
 
 
+def test_restore_failed_replace_leaves_db_and_wal(conn, embed, tmp_path, monkeypatch):
+    import os
+
+    db = tmp_path / "t.db"
+    bk = backup(db, tmp_path / "bk", 10)
+    fid = add_fact(conn, embed, _fi("Late"), [], "user")  # in WAL
+    wal = tmp_path / "t.db-wal"
+    wal_size, db_bytes = wal.stat().st_size, db.read_bytes()
+    real, n = os.replace, {"n": 0}
+
+    def flaky(a, b):
+        n["n"] += 1
+        if str(b) == str(db):
+            raise OSError("disk says no")
+        return real(a, b)
+
+    with monkeypatch.context() as m:
+        m.setattr(os, "replace", flaky)
+        with pytest.raises(OSError):
+            restore(bk, db)
+    assert db.read_bytes() == db_bytes and wal.stat().st_size == wal_size
+    assert not list(tmp_path.glob("*.restore*"))
+    assert get_fact(conn, fid).value == "Late"
+
+
 def test_crash_mid_write_rolls_back(conn, embed):
     def boom(_texts):
         raise RuntimeError("embed down")

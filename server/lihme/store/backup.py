@@ -43,7 +43,20 @@ def restore(backup_path: Path, db_path: Path) -> None:
         raise ValueError(f"{backup_path} is not a valid LIHME backup: {e}") from e
     db_path.parent.mkdir(parents=True, exist_ok=True)
     tmp = db_path.with_name(db_path.name + ".restore.tmp")
-    shutil.copyfile(backup_path, tmp)
-    for suffix in ("-wal", "-shm"):  # a stale WAL would replay onto the restored file
-        Path(str(db_path) + suffix).unlink(missing_ok=True)
-    os.replace(tmp, db_path)
+    aside: list[tuple[Path, Path]] = []
+    try:
+        shutil.copyfile(backup_path, tmp)
+        for suffix in ("-wal", "-shm"):  # a stale WAL would replay onto the restored file
+            live = Path(str(db_path) + suffix)
+            if live.exists():
+                moved = live.with_name(live.name + ".restore-old")
+                os.replace(live, moved)
+                aside.append((live, moved))
+        os.replace(tmp, db_path)
+    except BaseException:
+        for live, moved in aside:
+            os.replace(moved, live)
+        tmp.unlink(missing_ok=True)
+        raise
+    for _, moved in aside:
+        moved.unlink(missing_ok=True)
