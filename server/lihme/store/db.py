@@ -1,6 +1,9 @@
 """SQLite connection and forward-only migrations."""
 
 import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import datetime, timezone
 from importlib import resources
 from pathlib import Path
 
@@ -86,3 +89,23 @@ def migrate(conn: sqlite3.Connection, backup_dir: Path | None) -> int:
             conn.execute("ROLLBACK")
             raise
     return _version(conn)
+
+
+def now_iso() -> str:
+    """UTC ISO-8601 timestamp, the single source of 'now' for repositories."""
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+@contextmanager
+def transaction(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
+    """BEGIN/COMMIT/ROLLBACK on an autocommit connection; joins an open transaction."""
+    if conn.in_transaction:
+        yield conn
+        return
+    conn.execute("BEGIN")
+    try:
+        yield conn
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
+    conn.execute("COMMIT")
