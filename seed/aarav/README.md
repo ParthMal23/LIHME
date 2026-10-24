@@ -7,3 +7,5 @@ Aarav Mehta is a fictional third-year CS student at the fictional Northbridge Un
 - `questions.json`: 25 questions; a reply is correct if it contains any `expected_any` string (case-insensitive).
 
 Conventions: `entity` is `user`, or one word for family and friends (`mother`, `father`, `sister`, `friend`). `attribute` is lowercase snake_case. `value` is short, lowercase except proper nouns, one value per fact; a multi-valued attribute (programming_languages, hobby, visited_place) gets one fact per value.
+
+Extra canonical attribute: `diet`. Each answer-key entry has an `evidence` field: a short substring that appears verbatim (case-insensitive) in its source user turn; tests assert this and the loader ignores it.

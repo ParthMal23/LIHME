@@ -13,7 +13,7 @@
     },
     {
       "role": "user",
-      "content": "The backend is Python with FastAPI. I also write Java for college and I'm learning Rust."
+      "content": "The backend is in Python. I also write Java for college and I'm learning Rust."
     },
     {
       "role": "assistant",

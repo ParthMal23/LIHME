@@ -1,4 +1,5 @@
 import json
+from datetime import datetime, timedelta, timezone
 from functools import partial
 from pathlib import Path
 
@@ -41,6 +42,7 @@ def test_every_fact_has_source(seeded):
         i = f["source"]["turn_index"]
         assert 0 <= i < len(turns), f
         assert turns[i]["role"] == "user", f
+        assert f["evidence"].lower() in turns[i]["content"].lower(), f
     # every stored fact is linked to a source turn
     for row in conn.execute("SELECT id FROM facts"):
         assert conn.execute("SELECT 1 FROM fact_sources WHERE fact_id=?", (row[0],)).fetchone()
@@ -64,6 +66,13 @@ def test_questions_count_is_25():
     assert all(q["question"] and q["expected_any"] for q in qs)
 
 
-def test_timestamps_are_utc_two_minutes_apart():
-    s = json.loads((SEED / "sessions" / "01.json").read_text(encoding="utf-8"))
-    assert s["started_at"].endswith("+05:30") and s["client"] == "seed"
+def test_timestamps_are_utc_two_minutes_apart(seeded):
+    conn, _ = seeded
+    for p in (SEED / "sessions").glob("*.json"):
+        s = json.loads(p.read_text(encoding="utf-8"))
+        start = datetime.fromisoformat(s["started_at"]).astimezone(timezone.utc)
+        rows = conn.execute(
+            "SELECT t.created_at FROM turns t JOIN sessions x ON x.id=t.session_id "
+            "WHERE x.key=? ORDER BY t.id", (f"seed-{s['session']}",)).fetchall()
+        assert [datetime.fromisoformat(r[0]) for r in rows] == [
+            start + timedelta(minutes=2 * i) for i in range(len(s["turns"]))]

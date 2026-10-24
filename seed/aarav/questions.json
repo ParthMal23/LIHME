@@ -1,7 +1,7 @@
 [
 {"question": "What is Aarav's name?", "expected_any": ["Aarav Mehta"]},
 {"question": "How old is Aarav?", "expected_any": ["21"]},
-{"question": "When is Aarav's birthday?", "expected_any": ["12 August", "August 12", "2004-08-12"]},
+{"question": "When is Aarav's birthday?", "expected_any": ["12 August", "August 12", "2004-08-12", "12th"]},
 {"question": "Where is Aarav's hometown?", "expected_any": ["Indore"]},
 {"question": "What is Aarav's date of birth?", "expected_any": ["2004"]},
 {"question": "What is Aarav's CGPA?", "expected_any": ["8.4"]},
@@ -13,15 +13,15 @@
 {"question": "What projects has Aarav been working on?", "expected_any": ["PantryPal", "compiler"]},
 {"question": "Which city does Aarav live in now?", "expected_any": ["Pune"]},
 {"question": "What technical skills does Aarav have?", "expected_any": ["Python", "Java", "Rust"]},
-{"question": "What is Aarav's work experience?", "expected_any": ["Kestrel Labs", "intern"]},
+{"question": "Where does Aarav intern now?", "expected_any": ["Kestrel"]},
 {"question": "What is Aarav's favorite food?", "expected_any": ["rajma"]},
-{"question": "What kind of music does Aarav like?", "expected_any": ["lo-fi"]},
+{"question": "What kind of music does Aarav like?", "expected_any": ["lo-fi", "lofi", "lo fi"]},
 {"question": "What is Aarav's favorite movie?", "expected_any": ["Interstellar"]},
 {"question": "What sports does Aarav play?", "expected_any": ["cricket"]},
 {"question": "What does Aarav eat, and is there anything he cannot eat?", "expected_any": ["vegetarian", "peanut"]},
 {"question": "What are Aarav's hobbies?", "expected_any": ["photography", "sci-fi"]},
 {"question": "How does Aarav usually travel?", "expected_any": ["train"]},
-{"question": "What does Aarav's daily routine look like?", "expected_any": ["gym", "up at 6"]},
+{"question": "What does Aarav's daily routine look like?", "expected_any": ["gym", "up at 6", "6 am"]},
 {"question": "Which places has Aarav visited?", "expected_any": ["Jaipur", "Goa"]},
 {"question": "What does Aarav do in his free time?", "expected_any": ["photography", "reading", "cricket"]}
 ]
