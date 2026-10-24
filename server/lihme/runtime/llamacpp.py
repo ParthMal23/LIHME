@@ -8,8 +8,10 @@ from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Literal
 
+import numpy as np
+
 from lihme.config import Settings
-from lihme.runtime.base import Cancelled, ChatMessage, JsonOutputError
+from lihme.runtime.base import Cancelled, ChatMessage, JsonOutputError, NotSupported
 
 
 def _dicts(messages: Sequence[ChatMessage]) -> list[dict]:
@@ -60,6 +62,7 @@ class LlamaCppRuntime:
             n_threads=settings.n_threads,
             verbose=False,
         )
+        self._n_ctx = settings.n_ctx
         self.model_id = settings.chat_model_path.name
 
     def stream_chat(
@@ -112,17 +115,54 @@ class LlamaCppRuntime:
     def count_tokens(self, text: str) -> int:
         return len(self._chat.tokenize(text.encode("utf-8"), add_bos=False))
 
+    def _render_prefix_tokens(self, messages: Sequence[ChatMessage]) -> list[int]:
+        """Tokens of the chat-template render of messages, without a generation prompt."""
+        from llama_cpp import llama_chat_format
+
+        llm = self._chat
+        tok = lambda i: llm._model.token_get_text(i) if i != -1 else ""  # noqa: E731
+        fmt = llama_chat_format.Jinja2ChatFormatter(
+            template=llm.metadata["tokenizer.chat_template"],
+            eos_token=tok(llm.token_eos()),
+            bos_token=tok(llm.token_bos()),
+            add_generation_prompt=False,
+        )
+        res = fmt(messages=_dicts(messages))
+        return llm.tokenize(res.prompt.encode("utf-8"), add_bos=not res.added_special, special=True)
+
     def save_prefix(self, messages: Sequence[ChatMessage], path: Path) -> int:
-        self._chat.reset()
-        self._chat.create_chat_completion(messages=_dicts(messages), max_tokens=1, temperature=0.0)
-        n = self._chat.n_tokens - 1  # exclude the single generated token
+        llm = self._chat
+        tokens = self._render_prefix_tokens(messages)
+        llm.reset()
+        llm.eval(tokens)
+        st = llm.save_state()
+        meta = {"model_id": self.model_id, "n_ctx": self._n_ctx, "n": len(tokens)}
+        # Scores (logits) are dropped: they are recomputed on the next eval.
+        payload = {
+            "meta": meta, "input_ids": st.input_ids, "n_tokens": st.n_tokens,
+            "llama_state": st.llama_state, "llama_state_size": st.llama_state_size,
+            "seed": st.seed,
+        }
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("wb") as fh:
-            pickle.dump((n, self._chat.save_state()), fh)
-        return n
+            pickle.dump(payload, fh)
+        return len(tokens)
 
     def load_prefix(self, path: Path) -> int:
+        from llama_cpp.llama import LlamaState
+
         with path.open("rb") as fh:
-            n, state = pickle.load(fh)  # trusted: written by save_prefix in our data dir
-        self._chat.load_state(state)
-        return n
+            p = pickle.load(fh)  # trusted: written by save_prefix in our data dir
+        meta = p["meta"]
+        if meta["model_id"] != self.model_id or meta["n_ctx"] != self._n_ctx:
+            raise NotSupported(
+                f"prefix state built for {meta['model_id']} n_ctx={meta['n_ctx']}, "
+                f"runtime is {self.model_id} n_ctx={self._n_ctx}"
+            )
+        llm = self._chat
+        scores = np.zeros((p["n_tokens"], llm._n_vocab), dtype=np.single)
+        llm.load_state(LlamaState(
+            input_ids=p["input_ids"], scores=scores, n_tokens=p["n_tokens"],
+            llama_state=p["llama_state"], llama_state_size=p["llama_state_size"], seed=p["seed"],
+        ))
+        return meta["n"]
