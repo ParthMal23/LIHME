@@ -21,6 +21,10 @@ class Cancelled(Exception):
     """Generation was cancelled via the cancel event."""
 
 
+class RuntimeFailure(Exception):
+    """The model backend failed (HTTP error, in-stream error, malformed output)."""
+
+
 class NotSupported(Exception):
     """Operation not supported by this runtime."""
 

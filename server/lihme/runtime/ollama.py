@@ -10,7 +10,7 @@ import httpx
 
 from lihme.config import Settings
 from lihme.runtime._util import _check_schema, _normalise
-from lihme.runtime.base import Cancelled, ChatMessage, JsonOutputError, NotSupported
+from lihme.runtime.base import Cancelled, ChatMessage, JsonOutputError, NotSupported, RuntimeFailure
 
 _EMBED_MODEL = "nomic-embed-text"
 
@@ -46,17 +46,25 @@ class OllamaRuntime:
         cancel: threading.Event | None = None,
     ) -> Iterator[str]:
         body = self._body(messages, max_tokens=max_tokens, temperature=temperature, stream=True)
-        with self._client.stream("POST", f"{self._url}/api/chat", json=body) as resp:
-            resp.raise_for_status()
-            for line in resp.iter_lines():
-                if cancel is not None and cancel.is_set():
-                    resp.close()
-                    raise Cancelled()
-                if not line:
-                    continue
-                text = json.loads(line).get("message", {}).get("content")
-                if text:
-                    yield text
+        try:
+            with self._client.stream("POST", f"{self._url}/api/chat", json=body) as resp:
+                resp.raise_for_status()
+                for line in resp.iter_lines():
+                    if cancel is not None and cancel.is_set():
+                        resp.close()
+                        raise Cancelled()
+                    if not line:
+                        continue
+                    obj = json.loads(line)
+                    if "error" in obj:
+                        raise RuntimeFailure(f"ollama error: {obj['error']}")
+                    text = obj.get("message", {}).get("content")
+                    if text:
+                        yield text
+        except httpx.HTTPError as exc:
+            raise RuntimeFailure(f"ollama request failed: {exc}") from exc
+        except json.JSONDecodeError as exc:
+            raise RuntimeFailure(f"malformed ollama stream line: {exc}") from exc
 
     def complete_json(
         self,

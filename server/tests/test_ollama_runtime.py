@@ -6,7 +6,7 @@ import pytest
 import respx
 
 from lihme.runtime import make_runtime
-from lihme.runtime.base import Cancelled, ChatMessage, JsonOutputError, NotSupported
+from lihme.runtime.base import Cancelled, ChatMessage, JsonOutputError, NotSupported, RuntimeFailure
 from lihme.runtime.fake import FakeRuntime
 from lihme.runtime.ollama import OllamaRuntime
 
@@ -93,3 +93,36 @@ def test_make_runtime_fake_and_invalid(settings):
 
     with pytest.raises(ValueError):
         make_runtime(replace(settings, runtime="bogus"))
+
+
+@respx.mock
+def test_stream_error_line_raises(settings):
+    text = json.dumps({"message": {"content": "a"}}) + "\n" + json.dumps({"error": "oom"}) + "\n"
+    respx.post(f"{URL}/api/chat").mock(return_value=httpx.Response(200, text=text))
+    with pytest.raises(RuntimeFailure, match="oom"):
+        list(_rt(settings).stream_chat(MSGS, max_tokens=8, temperature=0.0))
+
+
+@respx.mock
+def test_stream_http_500_raises(settings):
+    respx.post(f"{URL}/api/chat").mock(return_value=httpx.Response(500))
+    with pytest.raises(RuntimeFailure):
+        list(_rt(settings).stream_chat(MSGS, max_tokens=8, temperature=0.0))
+
+
+@respx.mock
+def test_stream_malformed_line_raises(settings):
+    respx.post(f"{URL}/api/chat").mock(return_value=httpx.Response(200, text="not json\n"))
+    with pytest.raises(RuntimeFailure):
+        list(_rt(settings).stream_chat(MSGS, max_tokens=8, temperature=0.0))
+
+
+@respx.mock
+def test_stream_cancel_mid_stream(settings):
+    respx.post(f"{URL}/api/chat").mock(return_value=httpx.Response(200, text=_ndjson(["a", "b", "c"])))
+    ev = threading.Event()
+    it = _rt(settings).stream_chat(MSGS, max_tokens=8, temperature=0.0, cancel=ev)
+    assert next(it) == "a"
+    ev.set()
+    with pytest.raises(Cancelled):
+        next(it)
