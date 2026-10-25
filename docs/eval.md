@@ -82,3 +82,17 @@ Scenarios, attempt 5: moved_city PASS, fact_in_question PASS, small_talk FAIL (2
 Scenarios, attempt 6: moved_city FAIL (Pune's `supersedes_id` is not the Indore fact: an intermediate city fact sits between them), fact_in_question PASS, small_talk PASS, user_edit PASS, replay_80 FAIL (66%).
 
 Remaining misses after attempt 6 (12): user/age (21), company (Kestrel Labs; Brightline stays active), degree, diet, favorite_movie, favorite_sport, hobby (sci-fi), hometown, project (compiler), routine, travel_mode, year. These are mostly facts the 3B model fails to emit or emits under a different attribute (`education`, `hobby/playing_cricket`, `favorite_movie/sci_fi_novels`), not reconcile losses. Further gains need either more attribute synonyms (education -> degree), a few-shot per missing attribute, or a larger model.
+
+| 7 | enum schema (entity, attribute) with 5 fields per fact; code fills topic_path, importance, value_type, statement; 4-example compact prompt; "Known so far" removed | 22/35 (63%), 17m04s |
+| 8 | prompt: bare-value rule, weather rule, list example (two languages), sport and friend examples; reject a numeric value on a text attribute (weather "41 degrees" became degree=41) | 24/35 (69%), 25m11s |
+
+Scenarios, attempt 7: moved_city PASS (test now follows the supersedes chain back to Indore), fact_in_question PASS, small_talk FAIL (weather chat produced favorite_food/evening_breeze and degree/41), user_edit PASS, replay_80 FAIL (63%).
+Scenarios, attempt 8: moved_city PASS, fact_in_question PASS, small_talk FAIL (routine/evening_breeze from the weather session), user_edit PASS, replay_80 FAIL (69%).
+
+moved_city note: the attempt 6 regression came from an intermediate city fact between Indore and Pune, so Pune superseded that fact rather than Indore. The test now walks `supersedes_id` from Pune back to Indore and requires every link in the chain to be retired. It still fails if Indore is not an ancestor or if any link is active.
+
+Missing after attempt 8 (11): mother/name (emitted as "mom"), mother/profession, company Kestrel Labs (Brightline stays active), degree, favorite_music, favorite_sport, hobby (sci-fi), profession, project, routine, visited_place Goa.
+Extra after attempt 8: mother/name/mom, sister/year/class_12, company/brightline_systems, degree/software_intern, favorite_music/sci_fi_novels, favorite_sport/casual_group_at_the_college_ground, profession/backend, programming_languages/backend, project/compiler_for_a_toy_language, routine/evening_breeze, routine/up_at_6_gym_classes_until_4_code_from_8_to_11, travel_mode/goa.
+
+Diagnosis: the enum schema removed label drift (no `education/btech`, no `playing_cricket` attribute) and the model now emits the previously silent facts (age, diet, hometown, year, travel_mode, favorites). The remaining gap is value phrasing and attribute choice (the key wants "toy language compiler" and "software intern"; the model writes "compiler for a toy language" and puts roles under degree/programming_languages), weather leaking into routine, and the 3B model writing literal "null" values when it has nothing to say. The 2-attempt cap for this task is used. Next options: a value-synonym canonicalizer for the matcher-side fields (project, routine, hobby), a per-attribute extraction pass, or a larger model.
+
