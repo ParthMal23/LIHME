@@ -1,3 +1,5 @@
+This document describes LIHME v1 (removed in v2).
+
 # LIHME Retrieval and Variable-Depth Memory Redesign Plan
 
 ## 1. Objective

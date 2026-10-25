@@ -21,6 +21,7 @@ class AppState:
     gate: RuntimeGate
     db_path: Path
     on_activity: Callable[[], None] = field(default=lambda: None)  # wired by the idle scheduler
+    on_recall: Callable[[float], None] | None = None  # private hook: recall took_ms (used by eval)
 
 
 @dataclass(frozen=True)
@@ -57,6 +58,8 @@ def handle_chat(state: AppState, req: ChatRequest) -> Iterator[str]:
             max_facts=cfg.recall_max_facts, max_turns=cfg.recall_max_turns,
             token_budget=cfg.recall_token_budget, exclude_session_id=session.id,
         )
+        if state.on_recall:
+            state.on_recall(found.took_ms)
         profile = get_profile(conn, session.profile_version_id) if session.profile_version_id else None
         max_reply = min(req.max_tokens or cfg.max_reply_tokens, cfg.n_ctx // 2)
         prompt = assemble(build_core(profile), build_recall_text(found), req.messages,

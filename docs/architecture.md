@@ -1,3 +1,5 @@
+This document describes LIHME v1 (removed in v2).
+
 # Architecture
 
 **Analysis Date:** 2026-03-20

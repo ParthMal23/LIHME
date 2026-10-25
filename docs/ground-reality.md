@@ -1,3 +1,5 @@
+This document describes LIHME v1 (removed in v2).
+
 # Ground Reality: LIHME Codebase Assessment
 
 **Written:** 2026-03-20 — based on direct code inspection of all key backend files and frontend components.

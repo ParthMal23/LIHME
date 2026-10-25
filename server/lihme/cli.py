@@ -23,6 +23,10 @@ def main(argv: list[str] | None = None) -> int:
         if name == "seed":
             p.add_argument("--direct", action="store_true")
             p.add_argument("--seed-dir", type=Path)
+        if name == "eval":
+            p.add_argument("--seed-dir", type=Path)
+            p.add_argument("--note", default="baseline")
+            p.add_argument("--out", type=Path)
         if name == "restore":
             p.add_argument("path", type=Path)
         if name == "bench":
@@ -74,6 +78,38 @@ def main(argv: list[str] | None = None) -> int:
 
         settings = load_settings()
         uvicorn.run(create_app(settings), host=settings.host, port=settings.port)
+        return 0
+    if args.command == "eval":
+        import json
+        import tempfile
+        from dataclasses import replace
+        from functools import partial
+
+        from fastapi.testclient import TestClient
+
+        from lihme.app import create_app
+        from lihme.evaluate import append_report, run_questions
+        from lihme.runtime import make_runtime
+        from lihme.seed import default_seed_dir, load_seed_direct
+        from lihme.store.db import connect, migrate
+
+        seed_dir = args.seed_dir or default_seed_dir()
+        base = load_settings()
+        with tempfile.TemporaryDirectory(prefix="lihme-eval-") as tmp:
+            settings = replace(base, data_dir=Path(tmp), db_path=Path(tmp) / "eval.db")
+            runtime = make_runtime(settings)
+            conn = connect(settings.db_path)
+            migrate(conn, None)
+            load_seed_direct(conn, partial(runtime.embed, kind="document"), seed_dir)
+            conn.close()
+            questions = json.loads((seed_dir / "questions.json").read_text(encoding="utf-8"))
+            report = run_questions(TestClient(create_app(settings, runtime)), questions)
+        out = args.out or Path(__file__).resolve().parents[2] / "docs" / "eval.md"
+        append_report(out, report, args.note)
+        print(f"{report.correct}/{report.total} p50 {report.recall_p50_ms:.1f} ms "
+              f"p95 {report.recall_p95_ms:.1f} ms -> {out}")
+        for q in report.failures:
+            print("FAIL:", q)
         return 0
     if args.command == "seed" and args.direct:
         from functools import partial

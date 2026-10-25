@@ -1,3 +1,5 @@
+This document describes LIHME v1 (removed in v2).
+
 # LIHME - Issues & Fix Plan
 
 ## Phase 1 - COMPLETED

@@ -36,29 +36,18 @@ The tree follows the H-MEM layering (Domain, Category, Memory Trace, Episode) fr
 | Storage | SQLite (WAL) + sqlite-vec |
 | UI | React, Vite, Tailwind, React Flow |
 
-## Run it
+## v2 in progress
 
-Requires Python 3.11+, Node 20+ and [Ollama](https://ollama.com).
-
-```bash
-ollama pull qwen2.5:7b
-ollama pull nomic-embed-text
-```
+LIHME v2 is a local memory server for CPU-only LLMs that speaks the OpenAI and Ollama chat APIs. The v1 backend described below was removed; the old frontend now lives in `inspector/` and will not build until it is ported.
 
 ```bash
-cd backend
-pip install -r requirements.txt
-python seed_test_data.py   # optional: load a fictional sample profile
-python -m uvicorn app.main:app --port 8000
+pip install -e "server[llamacpp]"
+lihme fetch-models
+lihme seed --direct      # load the fictional sample profile
+lihme serve              # http://127.0.0.1:11435
 ```
 
-```bash
-cd frontend
-npm install
-npm run dev                # http://localhost:5173
-```
-
-Startup takes about 45 seconds on CPU while internal node embeddings are rebuilt.
+Question eval results (22/25 with the 3B model, recall p95 under 30 ms) are in [docs/eval.md](docs/eval.md).
 
 ## Using it
 
@@ -79,19 +68,6 @@ The **Trace** panel replays a retrieval step by step and highlights each node vi
 | `POST /trace` | Step-by-step retrieval trace |
 | `GET /tree` | Memory tree as React Flow nodes and edges |
 | `POST /prune` | Run maintenance: label merge, near-duplicate merge, pruning |
-
-## Tests and evaluation
-
-```bash
-cd backend
-python -m pytest                  # end-to-end tests skip unless the server is running
-python tests/benchmark.py         # needs the server running
-```
-
-- 142 unit tests run against an isolated temporary database.
-- The routing benchmark checks whether 25 queries reach the expected domain: currently **21/25**. Results are logged in [`backend/tests/BENCHMARK_RESULTS.md`](backend/tests/BENCHMARK_RESULTS.md).
-
-The benchmark measures routing only, not answer accuracy. Known gaps and planned work are documented in [`docs/ground-reality.md`](docs/ground-reality.md) and [`docs/issues-and-fixes.md`](docs/issues-and-fixes.md).
 
 ## Docs
 
