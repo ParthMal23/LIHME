@@ -30,3 +30,13 @@ The baseline already passes the exit check (22/25, p95 under 30 ms). The two cha
 - `/api/chat` (stream false): "You are currently studying at Northbridge University in Pune. Your main college project involves developing a compiler for a toy language."
 
 Both mention Northbridge.
+
+## 2026-10-25: attempt 2: expand birthday to born in SYNONYM_MAP
+
+- Score: 23/25
+- Recall: p50 24.4 ms, p95 30.4 ms
+
+| question | reply excerpt |
+|---|---|
+| What projects has Aarav been working on? | Aarav is currently a software intern doing backend work. He has been learning Rust since March 10, 2026, and he programs in Python for his college projects. However, specific projects he has been work |
+| What sports does Aarav play? | Based on the information you've provided, there is no mention of Aarav playing sports. The details include his age, dietary preferences, learning a programming language, hobby, travel habits, and alle |

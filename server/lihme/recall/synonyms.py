@@ -21,6 +21,7 @@ SYNONYM_MAP: dict[str, str] = {
     "dept": "department faculty division branch",
     "yr": "year academic year grade level",
     # --- Identity / Personal (5 entries) ---
+    "birthday": "born birth date",
     "dob": "date of birth birthday born age",
     "bday": "birthday date of birth born celebration",
     "bro": "brother sibling male family",

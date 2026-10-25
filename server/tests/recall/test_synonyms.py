@@ -143,5 +143,9 @@ class TestSynonymMapCoverage:
     def test_all_values_non_empty_strings(self):
         assert all(isinstance(v, str) and len(v) > 0 for v in SYNONYM_MAP.values())
 
-    def test_total_count_is_25(self):
-        assert len(SYNONYM_MAP) == 25
+    def test_total_count_is_26(self):
+        assert len(SYNONYM_MAP) == 26
+
+
+def test_birthday_expands_to_born():
+    assert "born" in expand_query("when is my birthday")
