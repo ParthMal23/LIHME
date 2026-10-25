@@ -40,11 +40,11 @@ def _calls(rt):
     return sum(1 for k, _ in rt.calls if k == "complete_json")
 
 
-def test_batches_of_four_user_turns(db, settings):
+def test_one_extract_call_per_user_turn(db, settings):
     _turns(db, 9)
     rt = FakeRuntime()
     run_consolidation(settings.db_path, rt, RuntimeGate(), settings)
-    assert MAX_USER_TURNS_PER_BATCH == 4 and _calls(rt) == 3
+    assert MAX_USER_TURNS_PER_BATCH == 1 and _calls(rt) == 9
     assert db.execute("SELECT consolidated_through_turn_id FROM sessions").fetchone()[0] == 9
     again = FakeRuntime()
     run_consolidation(settings.db_path, again, RuntimeGate(), settings)

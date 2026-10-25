@@ -146,3 +146,20 @@ def test_grounded_value_kept_and_date_exempt():
 def test_wrong_source_index_repointed_to_grounding_turn():
     _, out = _run([_fact(value="Kestrel Labs", attribute="company", source_turn_index=1)], TURNS)
     assert out[0].source_turn_ids == (12,)
+
+
+def test_number_absent_from_turn_dropped_present_kept():
+    turns = [_t(1, "My CGPA is 8.4 and I am 21.")]
+    _, out = _run([_fact(attribute="cgpa", value="8.1", value_type="number"),
+                   _fact(attribute="cgpa", value="8.4", value_type="number"),
+                   _fact(attribute="age", value="21", value_type="number"),
+                   _fact(attribute="age", value="2", value_type="number")], turns)
+    assert sorted((c.attribute, c.value) for c in out) == [("age", "21"), ("cgpa", "8.4")]
+
+
+def test_self_name_requires_introduction():
+    turns = [_t(1, "Hi, I'm Jo Park, nice to meet you."), _t(2, "My friend Kim Lee is great.")]
+    _, out = _run([_fact(attribute="name", value="Jo Park", source_turn_index=1),
+                   _fact(attribute="name", value="Kim Lee", source_turn_index=2),
+                   _fact(entity="friend", attribute="name", value="Kim Lee", source_turn_index=2)], turns)
+    assert [(c.entity, c.value) for c in out] == [("user", "jo_park"), ("friend", "kim_lee")]

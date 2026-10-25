@@ -23,7 +23,7 @@ from lihme.store.turns import turns_after
 
 log = logging.getLogger(__name__)
 
-MAX_USER_TURNS_PER_BATCH = 4
+MAX_USER_TURNS_PER_BATCH = 1
 
 _PENDING = "SELECT 1 FROM consolidation_candidates WHERE status='pending'"
 _UNSEEN = ("SELECT 1 FROM sessions s WHERE EXISTS (SELECT 1 FROM turns t WHERE t.session_id = s.id "

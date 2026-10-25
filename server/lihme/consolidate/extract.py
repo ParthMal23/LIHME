@@ -61,7 +61,7 @@ Rules:
 - The speaker's own name is a fact: entity "user", attribute "name", value the full name (first and last).
 - city means where the user (or the entity) lives now. Never use city for where a university, company or other institution is located.
 - attribute "name" is ONLY a person's proper name (never a phrase, role or year of study). Facts about a relative, such as their age, use the relationship word as entity, never "user". Never output placeholder values such as "unknown".
-- Weather, small talk and places mentioned in passing are not facts. A place the user went to is attribute "visited_place", one fact per place. Use "company" for where the user works or interns, "university" for where they study.
+- Weather, small talk and places mentioned in passing are not facts: a place is a fact only when the user lives, studies, works or travelled there by choice. A place the user went to is attribute "visited_place", one fact per place. Use "company" for where the user works or interns, "university" for where they study.
 - Dates in value, such as birth_date, must be YYYY-MM-DD.
 - attribute: lowercase snake_case. Prefer these names: name, age, birth_date, city, hometown, university, degree, year, cgpa, profession, company, project, programming_languages, hobby, allergy, diet, favorite_food, favorite_movie, favorite_music, favorite_sport, routine, travel_mode, visited_place.
 - value: short, one value per fact. List several values as several facts.
@@ -118,21 +118,41 @@ def _iso_date(v: object) -> str | None:
 
 
 _WORD = re.compile(r"[a-z]{3,}")
+_NUM = re.compile(r"\d+(?:\.\d+)?")
+_SELF_NAME = re.compile(
+    r"\b(?:my name is|my name's|i'm|i am|call me|this is|name's)\s+([a-z'-]+(?:\s+[a-z'-]+){0,3})", re.I)
+
+
+def _contains(value: str, text: str) -> bool:
+    words, nums = _WORD.findall(value.lower()), _NUM.findall(value)
+    if words:
+        return any(w in text.lower() for w in words)
+    return bool(nums) and all(re.search(rf"(?<![\d.]){re.escape(n)}(?![\d]|\.\d)", text) for n in nums)
 
 
 def _grounded_index(item: dict, idx: int, texts: Sequence[str]) -> int:
-    """1-based turn index that contains the value; the cited turn first, else any turn in the batch.
-    Raises ValueError for a text value none of whose words appear anywhere (hallucination guard)."""
+    """1-based turn index that contains the value: the cited turn first, else any turn in the batch.
+    Raises ValueError for a value found nowhere (hallucination guard). Dates are exempt; a number or a
+    value with no 3-letter word must appear with the same digits."""
     vtype = str(item.get("value_type") or "").strip().lower()
-    if vtype in ("date", "number") or str(item["attribute"]).strip().lower().endswith("_date"):
+    if vtype == "date" or str(item["attribute"]).strip().lower().endswith("_date"):
         return idx
-    words = _WORD.findall(item["value"].lower())
-    if not words:
+    value = item["value"]
+    if not _WORD.findall(value.lower()) and not _NUM.findall(value):
         return idx
     for i in [idx, *range(1, len(texts) + 1)]:
-        if any(w in texts[i - 1].lower() for w in words):
+        if _contains(value, texts[i - 1]):
             return i
     raise ValueError("value not grounded in source turn")
+
+
+def _check_self_name(item: dict, text: str) -> None:
+    """The speaker's own name must follow a first-person naming phrase in the source turn."""
+    if canonicalize_entity(item["entity"]) != "user" or canonicalize_attribute(item["attribute"]) != "name":
+        return
+    words = _WORD.findall(item["value"].lower()) or item["value"].lower().split()
+    if not any(w in m.group(1).lower() for m in _SELF_NAME.finditer(text) for w in words):
+        raise ValueError("name is not a self-introduction")
 
 
 def _parse_item(item: object, turn_ids: Sequence[int], texts: Sequence[str]) -> Candidate:
@@ -153,6 +173,7 @@ def _parse_item(item: object, turn_ids: Sequence[int], texts: Sequence[str]) -> 
         raise ValueError("bad source_turn_index")
     vtype = item.get("value_type")
     idx = _grounded_index(item, idx, texts)
+    _check_self_name(item, texts[idx - 1])
     return Candidate(
         entity=canonicalize_entity(item["entity"]),
         attribute=canonicalize_attribute(item["attribute"]),
