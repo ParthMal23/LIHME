@@ -9,6 +9,7 @@ from lihme.store.profile import get_profile, latest_profile, save_profile_versio
 
 _IDENTITY = {"name", "nickname", "age", "birthday", "birth_date", "hometown",
              "city", "location", "language", "languages"}
+_PAGE = 500
 _WORK = {"profession", "company", "university", "school", "degree", "year", "cgpa", "gpa"}
 
 
@@ -27,11 +28,11 @@ def _class(f) -> int:
 def _all_active(conn) -> list:
     out, offset = [], 0
     while True:
-        page = list_facts(conn, limit=500, offset=offset)
+        page = list_facts(conn, limit=_PAGE, offset=offset)
         out.extend(page)
-        if len(page) < 500:
+        if len(page) < _PAGE:
             return out
-        offset += 500
+        offset += _PAGE
 
 
 def build_profile(conn, count_tokens: Callable[[str], int], budget: int) -> ProfileVersion | None:
