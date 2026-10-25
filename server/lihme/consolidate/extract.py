@@ -52,9 +52,9 @@ SYSTEM_PROMPT = """\
 You read a user's chat message and pick out the facts worth remembering about them.
 You decide what is important. Keep durable facts that would still matter in a later conversation; skip moods, weather, passing remarks, questions and anything the assistant said.
 Each fact has:
-- entity: "user" for the speaker. For someone else, their relation to the user (brother, aunt, coworker); their facts use that entity.
+- entity: "user" for the speaker. Another person is never "user": use their relation to the user (brother, aunt, coworker, friend) as entity, and their name, job or age are facts of that entity. "my aunt Rosa" gives entity "aunt", attribute "name", value "Rosa".
 - attribute: a short snake_case label. Reuse a label from "Labels already used" when it means the same thing, otherwise coin one.
-- value: the bare value, ONE thing, in the user's words. Several things make several facts.
+- value: the bare value, ONE thing, in the user's words. "A, B and C" gives three facts with one value each, never one combined value.
 - statement: one short third-person sentence stating the fact.
 - importance: 0 to 1, how much the fact matters for knowing this person.
 - valid_from: the ISO date (YYYY-MM-DD) the fact became true, worked out from "Today is", else null.
@@ -68,8 +68,8 @@ Labels already used: entities: user; attributes: workplace, home_city
 
 Today is 2026-05-10.
 Labels already used: entities: user; attributes: age, job
-[1] My brother Teo moved to Halden two weeks ago. I like knitting and the cello.
-{"facts":[{"entity":"brother","attribute":"name","value":"Teo","statement":"The user's brother is Teo.","importance":0.6,"valid_from":null,"source_turn_index":1},{"entity":"brother","attribute":"home_city","value":"Halden","statement":"The user's brother lives in Halden.","importance":0.4,"valid_from":"2026-04-26","source_turn_index":1},{"entity":"user","attribute":"hobby","value":"knitting","statement":"The user likes knitting.","importance":0.5,"valid_from":null,"source_turn_index":1},{"entity":"user","attribute":"hobby","value":"cello","statement":"The user plays the cello.","importance":0.5,"valid_from":null,"source_turn_index":1}]}
+[1] My brother Teo moved to Halden two weeks ago. I like knitting, chess and the cello.
+{"facts":[{"entity":"brother","attribute":"name","value":"Teo","statement":"The user's brother is Teo.","importance":0.6,"valid_from":null,"source_turn_index":1},{"entity":"brother","attribute":"home_city","value":"Halden","statement":"The user's brother lives in Halden.","importance":0.4,"valid_from":"2026-04-26","source_turn_index":1},{"entity":"user","attribute":"hobby","value":"knitting","statement":"The user likes knitting.","importance":0.5,"valid_from":null,"source_turn_index":1},{"entity":"user","attribute":"hobby","value":"chess","statement":"The user plays chess.","importance":0.5,"valid_from":null,"source_turn_index":1},{"entity":"user","attribute":"hobby","value":"cello","statement":"The user plays the cello.","importance":0.5,"valid_from":null,"source_turn_index":1}]}
 
 Today is 2026-05-10.
 Labels already used: entities: user, brother; attributes: hobby, name
