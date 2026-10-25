@@ -103,7 +103,7 @@ def test_mixed_sources_created_by_consolidator(conn, embed):
 def test_llm_decision_add(conn, embed):
     fid = _existing(conn, embed, attribute="hobby", value="chess")
     rt = FakeRuntime(json_replies=[{"action": "ADD", "fact_id": None}])
-    d = decide(rt, _cand("tea", "drink"), _similar(conn, fid), cancel=None)
+    d = decide(rt, _cand("go", "hobby"), _similar(conn, fid), cancel=None)
     assert d == Decision("ADD", None) and len(rt.calls) == 1
 
 
@@ -112,14 +112,14 @@ def test_llm_decision_add(conn, embed):
 def test_unknown_id_coerced_to_add(conn, embed, reply):
     fid = _existing(conn, embed, attribute="hobby", value="chess")
     rt = FakeRuntime(json_replies=[reply])
-    assert decide(rt, _cand("tea", "drink"), _similar(conn, fid), cancel=None) == Decision("ADD", None)
+    assert decide(rt, _cand("go", "hobby"), _similar(conn, fid), cancel=None) == Decision("ADD", None)
 
 
 def test_unparseable_decision_raises(conn, embed):
     fid = _existing(conn, embed, attribute="hobby", value="chess")
     rt = FakeRuntime(json_replies=["not json"])
     with pytest.raises(JsonOutputError):
-        decide(rt, _cand("tea", "drink"), _similar(conn, fid), cancel=None)
+        decide(rt, _cand("go", "hobby"), _similar(conn, fid), cancel=None)
 
 
 def test_retire_user_fact_becomes_suggestion(conn, embed):
@@ -155,3 +155,19 @@ def test_llm_update_with_valid_id(conn, embed):
     fid = _existing(conn, embed, attribute="hobby", value="chess")
     rt = FakeRuntime(json_replies=[{"action": "UPDATE", "fact_id": fid}])
     assert decide(rt, _cand("go", "hobby"), _similar(conn, fid), cancel=None) == Decision("UPDATE", fid)
+
+
+def test_no_same_key_fact_adds_without_llm(conn, embed):
+    fid = _existing(conn, embed, attribute="hobby", value="chess")
+    rt = FakeRuntime()
+    assert decide(rt, _cand("tea", "drink"), _similar(conn, fid), cancel=None) == Decision("ADD", None)
+    assert rt.calls == []
+
+
+def test_llm_sees_only_same_key_facts(conn, embed):
+    a = _existing(conn, embed, attribute="hobby", value="chess")
+    b = _existing(conn, embed, attribute="drink", value="tea")
+    rt = FakeRuntime(json_replies=[{"action": "ADD", "fact_id": None}])
+    decide(rt, _cand("go", "hobby"), [get_fact(conn, a), get_fact(conn, b)], cancel=None)
+    prompt = rt.calls[0][1][0][1].content
+    assert f"[{a}]" in prompt and f"[{b}]" not in prompt

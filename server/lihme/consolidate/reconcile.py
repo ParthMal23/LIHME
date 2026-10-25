@@ -58,14 +58,16 @@ def decide(runtime: ModelRuntime, candidate: Candidate, similar: Sequence[Fact],
            *, cancel: threading.Event | None = None) -> Decision:
     same = [f for f in similar
             if f.status == "active" and f.entity == candidate.entity and f.attribute == candidate.attribute]
+    if not same:
+        return Decision("ADD", None)  # nothing comparable to replace, repeat or retire
     for f in same:
         if f.value == candidate.value:
             return Decision("NOOP", f.id)
-    if same and is_single_valued_attribute(candidate.attribute):
+    if is_single_valued_attribute(candidate.attribute):
         return Decision("UPDATE", same[0].id)
     lines = [f"Candidate: {candidate.entity} / {candidate.attribute} = {candidate.value} "
              f"({candidate.statement})", "Existing facts:"]
-    lines += [f"[{f.id}] {f.entity} / {f.attribute} = {f.value} ({f.statement})" for f in similar]
+    lines += [f"[{f.id}] {f.entity} / {f.attribute} = {f.value} ({f.statement})" for f in same]
     # unparseable output (JsonOutputError) propagates: the worker marks the candidate skipped
     reply = runtime.complete_json(
         [ChatMessage("system", SYSTEM_PROMPT), ChatMessage("user", "\n".join(lines))],
@@ -73,7 +75,7 @@ def decide(runtime: ModelRuntime, candidate: Candidate, similar: Sequence[Fact],
     if not isinstance(reply, dict):
         return Decision("ADD", None)
     action, fid = reply.get("action"), reply.get("fact_id")
-    ids = {f.id for f in similar}
+    ids = {f.id for f in same}
     if action in ("UPDATE", "RETIRE", "NOOP") and (isinstance(fid, bool) or not isinstance(fid, int) or fid not in ids):
         log.warning("reconcile: %s targets unknown fact %r; coercing to ADD", action, fid)
         return Decision("ADD", None)

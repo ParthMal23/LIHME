@@ -31,7 +31,7 @@ def db(settings):
     return c
 
 
-def _turns(conn, n, text="I really enjoy playing chess on weekends"):
+def _turns(conn, n, text="I really enjoy playing chess, go and shogi on weekends"):
     emb = lambda t: FakeRuntime().embed(t, "document")  # noqa: E731
     return [append_turn(conn, emb, 1, "user", f"{text} {i}") for i in range(n)]
 
@@ -53,12 +53,12 @@ def test_batches_of_four_user_turns(db, settings):
 
 def test_malformed_json_skipped_run_continues(db, settings):
     _turns(db, 1)
-    rt = FakeRuntime(json_replies=[_extract(_fact("hobby", "chess"), _fact("drink", "tea")),
-                                   "not json", {"action": "ADD", "fact_id": None}])
+    rt = FakeRuntime(json_replies=[_extract(_fact("hobby", "chess"), _fact("hobby", "go")),
+                                   "not json"])
     s = run_consolidation(settings.db_path, rt, RuntimeGate(), settings)
     assert (s.skipped, s.added, s.cancelled) == (1, 1, False)
     st = [r[0] for r in db.execute("SELECT status FROM consolidation_candidates ORDER BY id")]
-    assert st == ["skipped", "done"]
+    assert st == ["done", "skipped"]
     assert db.execute("SELECT COUNT(*) FROM activity_log WHERE kind='consolidate.skip'").fetchone()[0] == 1
 
 
@@ -77,9 +77,10 @@ class _CancelOnDecide(FakeRuntime):
 def test_cancel_then_resume(db, settings):
     _turns(db, 1)
     gate = RuntimeGate()
-    rt = _CancelOnDecide(gate, json_replies=[_extract(_fact("hobby", "chess"), _fact("drink", "tea"))])
+    rt = _CancelOnDecide(gate, json_replies=[_extract(_fact("hobby", "chess"), _fact("hobby", "go"),
+                                                     _fact("hobby", "shogi")), {"action": "ADD", "fact_id": None}])
     s1 = run_consolidation(settings.db_path, rt, gate, settings)
-    assert s1.cancelled and s1.added == 1
+    assert s1.cancelled and s1.added == 2
     assert db.execute("SELECT consolidated_through_turn_id FROM sessions").fetchone()[0] is None
     rt2 = FakeRuntime()
     s2 = run_consolidation(settings.db_path, rt2, gate, settings)

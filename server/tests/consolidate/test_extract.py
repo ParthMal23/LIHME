@@ -26,7 +26,7 @@ def _run(facts, turns, prior=""):
     return rt, extract_candidates(rt, turns, prior, cancel=None)
 
 
-TURNS = [_t(10, "I live in Pune."), _t(11, "Sure.", role="assistant"), _t(12, "I work at Kestrel Labs.")]
+TURNS = [_t(10, "I live in Pune."), _t(11, "Sure.", role="assistant"), _t(12, "I work at Kestrel Labs in Pune.")]
 
 
 def _prompt(rt):
@@ -41,9 +41,9 @@ def test_extract_maps_turn_ids():
 
 
 def test_extract_canonicalises_attribute():
-    _, out = _run([_fact(attribute="Job", entity="User", value="Engineer", value_type="Org")], TURNS)
+    _, out = _run([_fact(attribute="Job", entity="User", value="Kestrel Labs", value_type="Org", source_turn_index=2)], TURNS)
     assert (out[0].attribute, out[0].entity, out[0].value, out[0].value_type) == (
-        "profession", "user", "engineer", "organization")
+        "profession", "user", "kestrel_labs", "organization")
 
 
 def test_noise_turns_not_sent():
@@ -131,3 +131,13 @@ def test_real_model_session_01():
 def test_extract_date_value_iso():
     _, out = _run([_fact(attribute="birth_date", value="12 August 2004")], TURNS)
     assert out[0].value == "2004-08-12"
+
+
+def test_hallucinated_value_dropped():
+    _, out = _run([_fact(entity="user", attribute="name", value="Zorblax Quimby", source_turn_index=1)], TURNS)
+    assert out == []
+
+
+def test_grounded_value_kept_and_date_exempt():
+    _, out = _run([_fact(value="Pune"), _fact(attribute="birth_date", value="12 August 2004")], TURNS)
+    assert [c.value for c in out] == ["pune", "2004-08-12"]

@@ -73,9 +73,9 @@ Keep every field terse: statements under 10 words, no value_type unless needed. 
 Return an empty facts list when there is nothing to extract.
 
 Example input:
-[1] Hi, I'm Tara Voss. My brother Neil is 19 and studies law. I'm allergic to shellfish.
+[1] Hi, I'm Jane Doe. My brother Sam is 19 and studies law. I'm allergic to shellfish.
 Example output:
-{"facts":[{"entity":"user","attribute":"name","value":"Tara Voss","statement":"The user's name is Tara Voss.","topic_path":["Identity"],"importance":0.9,"source_turn_index":1},{"entity":"brother","attribute":"name","value":"Neil","statement":"Tara's brother is Neil.","topic_path":["Family"],"importance":0.5,"source_turn_index":1},{"entity":"brother","attribute":"age","value":"19","statement":"Neil is 19.","topic_path":["Family"],"importance":0.4,"source_turn_index":1},{"entity":"user","attribute":"allergy","value":"shellfish","statement":"Tara is allergic to shellfish.","topic_path":["Health"],"importance":0.7,"source_turn_index":1}]}"""
+{"facts":[{"entity":"user","attribute":"name","value":"Jane Doe","statement":"The user's name is Jane Doe.","topic_path":["Identity"],"importance":0.9,"source_turn_index":1},{"entity":"brother","attribute":"name","value":"Sam","statement":"Jane's brother is Sam.","topic_path":["Family"],"importance":0.5,"source_turn_index":1},{"entity":"brother","attribute":"age","value":"19","statement":"Sam is 19.","topic_path":["Family"],"importance":0.4,"source_turn_index":1},{"entity":"user","attribute":"allergy","value":"shellfish","statement":"Jane is allergic to shellfish.","topic_path":["Health"],"importance":0.7,"source_turn_index":1}]}"""
 
 _ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
@@ -116,7 +116,20 @@ def _iso_date(v: object) -> str | None:
         return None
 
 
-def _parse_item(item: object, turn_ids: Sequence[int]) -> Candidate:
+_WORD = re.compile(r"[a-z]{3,}")
+
+
+def _check_grounded(item: dict, source: str) -> None:
+    """Drop a text value none of whose words appear in its source turn (hallucination guard)."""
+    vtype = str(item.get("value_type") or "").strip().lower()
+    if vtype in ("date", "number") or str(item["attribute"]).strip().lower().endswith("_date"):
+        return
+    words = _WORD.findall(item["value"].lower())
+    if words and not any(w in source.lower() for w in words):
+        raise ValueError("value not grounded in source turn")
+
+
+def _parse_item(item: object, turn_ids: Sequence[int], texts: Sequence[str]) -> Candidate:
     """Validate and canonicalise one raw item; raise ValueError describing the first problem."""
     if not isinstance(item, dict):
         raise ValueError("not an object")
@@ -133,6 +146,7 @@ def _parse_item(item: object, turn_ids: Sequence[int]) -> Candidate:
     if isinstance(idx, bool) or not isinstance(idx, int) or not 1 <= idx <= len(turn_ids):
         raise ValueError("bad source_turn_index")
     vtype = item.get("value_type")
+    _check_grounded(item, texts[idx - 1])
     return Candidate(
         entity=canonicalize_entity(item["entity"]),
         attribute=canonicalize_attribute(item["attribute"]),
@@ -189,7 +203,7 @@ def extract_candidates(
     out: list[Candidate] = []
     for item in raw:
         try:
-            out.append(_parse_item(item, ids))
+            out.append(_parse_item(item, ids, [t.content for t in sent]))
         except ValueError as exc:
             log.warning("extract: dropped invalid item (%s): %r", exc, item)
     return _dedupe(out)
