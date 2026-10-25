@@ -10,40 +10,13 @@ from fastapi.exceptions import RequestValidationError
 from lihme.api.openai import error_response, router
 from lihme.chat_service import AppState
 from lihme.config import Settings
+from lihme.proc import pid_alive
 from lihme.runtime import make_runtime
 from lihme.runtime.base import ModelRuntime
 from lihme.runtime.gate import RuntimeGate
 from lihme.store.db import connect, migrate
 
 log = logging.getLogger(__name__)
-_STILL_ACTIVE = 259
-
-
-def pid_alive(pid: int) -> bool:
-    if pid <= 0:
-        return False
-    if os.name == "nt":
-        import ctypes
-
-        kernel32 = ctypes.windll.kernel32
-        handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
-        if not handle:
-            return False
-        try:
-            code = ctypes.c_ulong()
-            ok = kernel32.GetExitCodeProcess(handle, ctypes.byref(code))
-            return bool(ok) and code.value == _STILL_ACTIVE
-        finally:
-            kernel32.CloseHandle(handle)
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True
-
-
 def _claim_lock(lock) -> None:
     if lock.exists():
         text = lock.read_text().strip()

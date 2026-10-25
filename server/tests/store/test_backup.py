@@ -1,4 +1,7 @@
+import os
 import sqlite3
+import subprocess
+import sys
 
 import pytest
 
@@ -28,9 +31,20 @@ def test_backup_restore_roundtrip(conn, embed, tmp_path):
 def test_restore_refuses_while_serving(conn, embed, tmp_path):
     db = tmp_path / "t.db"
     bk = backup(db, tmp_path / "bk", 10)
-    (tmp_path / "serve.lock").write_text("1")
+    (tmp_path / "serve.lock").write_text(str(os.getpid()))
     with pytest.raises(RuntimeError, match="serve.lock"):
         restore(bk, db)
+
+
+def test_restore_proceeds_past_stale_lock(conn, embed, tmp_path, caplog):
+    db = tmp_path / "t.db"
+    bk = backup(db, tmp_path / "bk", 10)
+    proc = subprocess.Popen([sys.executable, "-c", "pass"])
+    proc.wait()
+    (tmp_path / "serve.lock").write_text(str(proc.pid))
+    conn.close()
+    restore(bk, db)
+    assert "stale" in caplog.text
 
 
 def test_restore_checks_explicit_lock_path(conn, embed, tmp_path):
@@ -38,7 +52,7 @@ def test_restore_checks_explicit_lock_path(conn, embed, tmp_path):
     bk = backup(db, tmp_path / "bk", 10)
     lock = tmp_path / "elsewhere" / "serve.lock"
     lock.parent.mkdir()
-    lock.write_text("1")
+    lock.write_text(str(os.getpid()))
     with pytest.raises(RuntimeError, match="serve.lock"):
         restore(bk, db, lock)
 
@@ -127,7 +141,7 @@ def test_cli_backup_and_restore(tmp_path, monkeypatch, capsys):
     assert main(["backup"]) == 0
     out = capsys.readouterr().out.strip()
     assert out.endswith(".db")
-    (s.data_dir / "serve.lock").write_text("1")
+    (s.data_dir / "serve.lock").write_text(str(os.getpid()))
     assert main(["restore", out]) == 1
     assert "serve.lock" in capsys.readouterr().err
     (s.data_dir / "serve.lock").unlink()

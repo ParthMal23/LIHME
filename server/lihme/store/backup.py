@@ -1,10 +1,15 @@
 """Database backups via VACUUM INTO, with simple rotation."""
 
+import logging
 import os
 import shutil
 import sqlite3
 from datetime import datetime
 from pathlib import Path
+
+from lihme.proc import pid_alive
+
+log = logging.getLogger(__name__)
 
 
 def backup(db_path: Path, backups_dir: Path, keep: int) -> Path:
@@ -32,9 +37,14 @@ def backup(db_path: Path, backups_dir: Path, keep: int) -> Path:
 def restore(backup_path: Path, db_path: Path, lock_path: Path | None = None) -> None:
     """Replace db_path with a validated copy of backup_path (server must be stopped).
 
-    lock_path is the server's serve.lock (data_dir/serve.lock); defaults beside db_path."""
-    if (lock_path or db_path.parent / "serve.lock").exists():
-        raise RuntimeError("serve.lock exists: stop the server before restoring")
+    lock_path is the server's serve.lock (data_dir/serve.lock); defaults beside db_path.
+    A lock whose pid is dead is ignored."""
+    lock = lock_path or db_path.parent / "serve.lock"
+    if lock.exists():
+        text = lock.read_text().strip()
+        if pid_alive(int(text) if text.isdigit() else 0):
+            raise RuntimeError(f"serve.lock exists (pid {text}): stop the server before restoring")
+        log.warning("ignoring stale %s (pid %s)", lock, text)
     try:
         probe = sqlite3.connect(f"file:{backup_path.as_posix()}?mode=ro", uri=True)
         try:
