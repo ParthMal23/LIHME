@@ -63,3 +63,14 @@ Diagnosis (stopped after attempt 2, under 60%): extraction is mostly right at ca
 - Remaining extraction errors: relative names still sometimes emitted with entity `user`; weather chat produced candidates (`city/unknown`, `routine/breezy_evenings`).
 
 Fixes outside the permitted scope (prompt, canonical synonyms): in `decide()`, only same entity+attribute facts should be eligible for NOOP/UPDATE/RETIRE (a candidate with no same-key fact is an ADD, no LLM call), and extraction should be per user turn or drop candidates whose attribute is `name` with entity `user` and a value unrelated to the text.
+
+| 3 | reconcile restricted to same entity+attribute facts (ADD without LLM when none); grounding guard on text values; generic few-shot names | 12/35 (34%) |
+| 4 | city/hometown/degree/year/diet single-valued; LLM RETIRE coerced to ADD; duplicate pending suggestions reused; grounding re-points to the batch turn that contains the value; prompt: name is a proper name only, relatives never "user", no placeholders | 14/35 (40%) |
+
+Scenario results, attempt 4: moved_city PASS, fact_in_question PASS, small_talk FAIL (1 fact sourced from the weather session: `routine/commute` or `travel_mode/breezy`), user_edit FAIL (two suggestions: 8.4 from session 06 and a stray 8.1 echoed from the "Known so far" profile text, which numeric values escape in the grounding guard), replay_80 FAIL. Attempt 3: only small_talk and fact_in_question passed.
+
+Remaining miss categories after attempt 4 (the 4-attempt cap is used):
+- Extraction misses (about 15 of 21 missing facts): the 3B model skips facts when 4 user turns are batched (programming_languages, project, diet, hometown, year, degree, professions of parents, sister), collapses lists into one value (`python_java_rust`, whose singular entries the key wants), and puts relatives' attributes under `user` (`user/age/17`, `user/name/kabir`).
+- Passing-mention noise: `visited_place` is used for any place (office, campus, train_ride) and weather chat produces `routine`/`travel_mode`.
+- Single-valued `name` is still overwritten by spurious `user/name` candidates (the user's real name is lost after session 06: `name=kabir`).
+Suggested next steps: per-user-turn extraction (or batch 1-2), ground numeric values too, and reject `user/name` candidates whose value is not the user's stated name.
