@@ -74,3 +74,11 @@ Remaining miss categories after attempt 4 (the 4-attempt cap is used):
 - Passing-mention noise: `visited_place` is used for any place (office, campus, train_ride) and weather chat produces `routine`/`travel_mode`.
 - Single-valued `name` is still overwritten by spurious `user/name` candidates (the user's real name is lost after session 06: `name=kabir`).
 Suggested next steps: per-user-turn extraction (or batch 1-2), ground numeric values too, and reject `user/name` candidates whose value is not the user's stated name.
+
+| 5 | MAX_USER_TURNS_PER_BATCH 4 -> 1 (per-turn extraction); numeric values must appear in the source turn; user/name needs a first-person naming phrase containing the value; prompt: place only a fact when lived/studied/worked/travelled | 16/35 (46%), 47m41s |
+| 6 | visited_place requires a travel word in its source turn; second generic few-shot (relative name/age/profession, repeated programming_languages, project) | 23/35 (66%), 42m45s |
+
+Scenarios, attempt 5: moved_city PASS, fact_in_question PASS, small_talk FAIL (2 facts from the weather session, visited_place noise), user_edit PASS, replay_80 FAIL.
+Scenarios, attempt 6: moved_city FAIL (Pune's `supersedes_id` is not the Indore fact: an intermediate city fact sits between them), fact_in_question PASS, small_talk PASS, user_edit PASS, replay_80 FAIL (66%).
+
+Remaining misses after attempt 6 (12): user/age (21), company (Kestrel Labs; Brightline stays active), degree, diet, favorite_movie, favorite_sport, hobby (sci-fi), hometown, project (compiler), routine, travel_mode, year. These are mostly facts the 3B model fails to emit or emits under a different attribute (`education`, `hobby/playing_cricket`, `favorite_movie/sci_fi_novels`), not reconcile losses. Further gains need either more attribute synonyms (education -> degree), a few-shot per missing attribute, or a larger model.
