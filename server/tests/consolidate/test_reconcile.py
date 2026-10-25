@@ -171,3 +171,23 @@ def test_llm_sees_only_same_key_facts(conn, embed):
     decide(rt, _cand("go", "hobby"), [get_fact(conn, a), get_fact(conn, b)], cancel=None)
     prompt = rt.calls[0][1][0][1].content
     assert f"[{a}]" in prompt and f"[{b}]" not in prompt
+
+
+def test_llm_retire_becomes_add(conn, embed):
+    fid = _existing(conn, embed, attribute="hobby", value="chess")
+    rt = FakeRuntime(json_replies=[{"action": "RETIRE", "fact_id": fid}])
+    assert decide(rt, _cand("go", "hobby"), _similar(conn, fid), cancel=None) == Decision("ADD", None)
+
+
+def test_city_change_updates_without_llm(conn, embed):
+    fid = _existing(conn, embed)
+    rt = FakeRuntime()
+    assert decide(rt, _cand(), _similar(conn, fid), cancel=None) == Decision("UPDATE", fid)
+    assert rt.calls == []
+
+
+def test_duplicate_suggestion_reuses_pending(conn, embed):
+    fid = _existing(conn, embed, by="user")
+    first = apply_decision(conn, embed, _cand(), Decision("UPDATE", fid)).suggestion_id
+    again = apply_decision(conn, embed, _cand(), Decision("UPDATE", fid)).suggestion_id
+    assert first == again and conn.execute("SELECT COUNT(*) FROM suggestions").fetchone()[0] == 1

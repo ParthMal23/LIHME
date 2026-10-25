@@ -60,6 +60,7 @@ Rules:
 - entity: the literal word "user" for the speaker, even when the speaker gives their own name. Facts about another person use ONE relationship word as entity ("mother", "father", "sister", "brother", "friend"), never "user". A relative's name is a fact with that relationship word as entity, attribute "name": the mother Dina Roy gives entity "mother", attribute "name", value "Dina Roy". Their job is attribute "profession", their age is "age".
 - The speaker's own name is a fact: entity "user", attribute "name", value the full name (first and last).
 - city means where the user (or the entity) lives now. Never use city for where a university, company or other institution is located.
+- attribute "name" is ONLY a person's proper name (never a phrase, role or year of study). Facts about a relative, such as their age, use the relationship word as entity, never "user". Never output placeholder values such as "unknown".
 - Weather, small talk and places mentioned in passing are not facts. A place the user went to is attribute "visited_place", one fact per place. Use "company" for where the user works or interns, "university" for where they study.
 - Dates in value, such as birth_date, must be YYYY-MM-DD.
 - attribute: lowercase snake_case. Prefer these names: name, age, birth_date, city, hometown, university, degree, year, cgpa, profession, company, project, programming_languages, hobby, allergy, diet, favorite_food, favorite_movie, favorite_music, favorite_sport, routine, travel_mode, visited_place.
@@ -119,14 +120,19 @@ def _iso_date(v: object) -> str | None:
 _WORD = re.compile(r"[a-z]{3,}")
 
 
-def _check_grounded(item: dict, source: str) -> None:
-    """Drop a text value none of whose words appear in its source turn (hallucination guard)."""
+def _grounded_index(item: dict, idx: int, texts: Sequence[str]) -> int:
+    """1-based turn index that contains the value; the cited turn first, else any turn in the batch.
+    Raises ValueError for a text value none of whose words appear anywhere (hallucination guard)."""
     vtype = str(item.get("value_type") or "").strip().lower()
     if vtype in ("date", "number") or str(item["attribute"]).strip().lower().endswith("_date"):
-        return
+        return idx
     words = _WORD.findall(item["value"].lower())
-    if words and not any(w in source.lower() for w in words):
-        raise ValueError("value not grounded in source turn")
+    if not words:
+        return idx
+    for i in [idx, *range(1, len(texts) + 1)]:
+        if any(w in texts[i - 1].lower() for w in words):
+            return i
+    raise ValueError("value not grounded in source turn")
 
 
 def _parse_item(item: object, turn_ids: Sequence[int], texts: Sequence[str]) -> Candidate:
@@ -146,7 +152,7 @@ def _parse_item(item: object, turn_ids: Sequence[int], texts: Sequence[str]) -> 
     if isinstance(idx, bool) or not isinstance(idx, int) or not 1 <= idx <= len(turn_ids):
         raise ValueError("bad source_turn_index")
     vtype = item.get("value_type")
-    _check_grounded(item, texts[idx - 1])
+    idx = _grounded_index(item, idx, texts)
     return Candidate(
         entity=canonicalize_entity(item["entity"]),
         attribute=canonicalize_attribute(item["attribute"]),

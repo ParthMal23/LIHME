@@ -141,3 +141,8 @@ def test_hallucinated_value_dropped():
 def test_grounded_value_kept_and_date_exempt():
     _, out = _run([_fact(value="Pune"), _fact(attribute="birth_date", value="12 August 2004")], TURNS)
     assert [c.value for c in out] == ["pune", "2004-08-12"]
+
+
+def test_wrong_source_index_repointed_to_grounding_turn():
+    _, out = _run([_fact(value="Kestrel Labs", attribute="company", source_turn_index=1)], TURNS)
+    assert out[0].source_turn_ids == (12,)

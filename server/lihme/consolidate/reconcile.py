@@ -79,7 +79,8 @@ def decide(runtime: ModelRuntime, candidate: Candidate, similar: Sequence[Fact],
     if action in ("UPDATE", "RETIRE", "NOOP") and (isinstance(fid, bool) or not isinstance(fid, int) or fid not in ids):
         log.warning("reconcile: %s targets unknown fact %r; coercing to ADD", action, fid)
         return Decision("ADD", None)
-    if action not in ACTIONS:
+    if action not in ACTIONS or action == "RETIRE":
+        # a candidate is always a positive statement; it cannot say an existing fact is false
         return Decision("ADD", None)
     return Decision(action, None if action == "ADD" else fid)
 
@@ -92,6 +93,12 @@ def _log(conn, kind: str, detail: dict) -> None:
 
 def _suggest(conn, fact_id: int, action: str, candidate: Candidate, detail: dict) -> int:
     payload = {**asdict(candidate), "action": action}
+    dup = conn.execute(
+        "SELECT id FROM suggestions WHERE fact_id=? AND status='pending' "
+        "AND json_extract(candidate_json,'$.action')=? AND json_extract(candidate_json,'$.value')=?",
+        (fact_id, action, candidate.value)).fetchone()
+    if dup is not None:
+        return dup[0]
     with transaction(conn):  # suggestion and its log row commit together
         sid = conn.execute("INSERT INTO suggestions(fact_id, candidate_json) VALUES (?,?)",
                            (fact_id, json.dumps(payload))).lastrowid
