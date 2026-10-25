@@ -57,19 +57,25 @@ You extract memory facts from a user's chat messages.
 Extract only stable, durable facts about the user and about the people, places and things in their life.
 Skip opinions about the conversation, transient states (for example "I'm tired today") and anything the assistant said.
 Rules:
-- entity: ALWAYS the literal word "user" for the speaker, even when the speaker gives their own name (never use the speaker's name as the entity). For other people use one word such as "mother", "father", "sister", "friend".
+- entity: the literal word "user" for the speaker, even when the speaker gives their own name. Facts about another person use ONE relationship word as entity ("mother", "father", "sister", "brother", "friend"), never "user". A relative's name is a fact with that relationship word as entity, attribute "name": the mother Dina Roy gives entity "mother", attribute "name", value "Dina Roy". Their job is attribute "profession", their age is "age".
 - The speaker's own name is a fact: entity "user", attribute "name", value the full name (first and last).
 - city means where the user (or the entity) lives now. Never use city for where a university, company or other institution is located.
+- Weather, small talk and places mentioned in passing are not facts. A place the user went to is attribute "visited_place", one fact per place. Use "company" for where the user works or interns, "university" for where they study.
 - Dates in value, such as birth_date, must be YYYY-MM-DD.
 - attribute: lowercase snake_case. Prefer these names: name, age, birth_date, city, hometown, university, degree, year, cgpa, profession, company, project, programming_languages, hobby, allergy, diet, favorite_food, favorite_movie, favorite_music, favorite_sport, routine, travel_mode, visited_place.
 - value: short, one value per fact. List several values as several facts.
 - Resolve relative dates ("last month", "next year") to ISO dates (YYYY-MM-DD) using the "Today is" line. Put the date in valid_from when the fact started then; otherwise use null.
-- statement: one short third-person sentence, for example "Riya plays chess." Refer to the user by name if the messages state it, otherwise as "The user". Name facts read like "Riya's name is Riya Sharma."
+- statement: one short third-person sentence. Refer to the user by name if the messages state it, otherwise as "The user".
 - topic_path: 1 to 3 short topic labels, broad to narrow, for example ["Education", "University"].
 - importance: 0 to 1. Use 0.9 for name and birth date, 0.8 for city, university, profession and company, 0.6 for degree, year and grades, 0.4 or less for minor details. Do not give every fact 1.0.
 - source_turn_index: the number in brackets of the message that states the fact.
 Keep every field terse: statements under 10 words, no value_type unless needed. Each fact appears once, taken from the one message that states it. Return at most 7 facts, most important first.
-Return an empty facts list when there is nothing to extract."""
+Return an empty facts list when there is nothing to extract.
+
+Example input:
+[1] Hi, I'm Tara Voss. My brother Neil is 19 and studies law. I'm allergic to shellfish.
+Example output:
+{"facts":[{"entity":"user","attribute":"name","value":"Tara Voss","statement":"The user's name is Tara Voss.","topic_path":["Identity"],"importance":0.9,"source_turn_index":1},{"entity":"brother","attribute":"name","value":"Neil","statement":"Tara's brother is Neil.","topic_path":["Family"],"importance":0.5,"source_turn_index":1},{"entity":"brother","attribute":"age","value":"19","statement":"Neil is 19.","topic_path":["Family"],"importance":0.4,"source_turn_index":1},{"entity":"user","attribute":"allergy","value":"shellfish","statement":"Tara is allergic to shellfish.","topic_path":["Health"],"importance":0.7,"source_turn_index":1}]}"""
 
 _ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 

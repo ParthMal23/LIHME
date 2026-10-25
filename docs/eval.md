@@ -46,3 +46,20 @@ Both mention Northbridge.
 - Score: 25/25
 - Recall: p50 27.1 ms, p95 30.9 ms
 
+
+## 2026-10-25: Seed replay (Phase 3 exit)
+
+`lihme seed --replay` (or `pytest -m slow tests/scenarios`) logs the six Aarav sessions as turns, runs real consolidation (Qwen2.5-3B, CPU), and matches active DB facts to the active answer-key facts on canonicalized `(entity, attribute, value)`. Extras are reported, never failed on. Exit check: at least 80% of the 35 active key facts.
+
+| attempt | change | matched/expected |
+|---|---|---|
+| 1 | baseline prompt | 1/35 (3%) |
+| 2 | prompt: relationship-word entities for relatives, no weather or passing places, visited_place/company/university guidance, generic few-shot example | 0/35 (0%) |
+
+Diagnosis (stopped after attempt 2, under 60%): extraction is mostly right at candidate level (attempt 2 produced candidates for about 25 of the 35 key facts: age, birth_date, cgpa, allergy, father/mother names, favorites, visited_place, pune, kestrel_labs). The facts are then lost in reconcile, not extraction:
+
+- `decide()` offers the 10 nearest active facts of any entity/attribute; the model answers NOOP or UPDATE against an unrelated fact (for example a hobby candidate NOOP against the `user/name` fact). 28 of 37 decisions were NOOP, so those candidates were dropped. Attempt 2 ended with 1 active fact.
+- Spurious `user/name` candidates (values such as "user", "kabir", "diya", and in attempt 2 a leaked few-shot name) hit the single-valued shortcut (`UPDATE same[0]`), which chain-retires the real name.
+- Remaining extraction errors: relative names still sometimes emitted with entity `user`; weather chat produced candidates (`city/unknown`, `routine/breezy_evenings`).
+
+Fixes outside the permitted scope (prompt, canonical synonyms): in `decide()`, only same entity+attribute facts should be eligible for NOOP/UPDATE/RETIRE (a candidate with no same-key fact is an ADD, no LLM call), and extraction should be per user turn or drop candidates whose attribute is `name` with entity `user` and a value unrelated to the text.
