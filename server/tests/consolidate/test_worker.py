@@ -70,7 +70,7 @@ class _CancelOnDecide(FakeRuntime):
     def complete_json(self, messages, schema, *, max_tokens, cancel=None):
         out = super().complete_json(messages, schema, max_tokens=max_tokens, cancel=cancel)
         if _calls(self) == 2:  # first decide done: ask the worker to stop
-            self.gate._bg_event.set()
+            cancel.set()
         return out
 
 
@@ -107,7 +107,10 @@ def test_profile_rebuilt_after_change(db, settings):
 
 
 class _Slow(FakeRuntime):
+    entered = threading.Event()
+
     def complete_json(self, messages, schema, *, max_tokens, cancel=None):
+        self.entered.set()
         if not cancel.wait(5):
             raise AssertionError("never cancelled")
         raise Cancelled()
@@ -115,12 +118,26 @@ class _Slow(FakeRuntime):
 
 def test_chat_preempts_consolidation(db, settings):
     _turns(db, 1)
-    gate, out = RuntimeGate(), []
-    t = threading.Thread(target=lambda: out.append(run_consolidation(settings.db_path, _Slow(), gate, settings)))
+    gate, out, rt = RuntimeGate(), [], _Slow()
+    t = threading.Thread(target=lambda: out.append(run_consolidation(settings.db_path, rt, gate, settings)))
     t.start()
-    while not gate._held:
-        time.sleep(0.005)
+    assert rt.entered.wait(5)
     with gate.foreground():
         time.sleep(0.005)
     t.join(5)
     assert out and out[0].cancelled
+
+
+def test_trailing_assistant_turn_advances_without_extract(db, settings):
+    emb = lambda t: FakeRuntime().embed(t, "document")  # noqa: E731
+    append_turn(db, emb, 1, "user", "I really enjoy playing chess on weekends")
+    last = append_turn(db, emb, 1, "assistant", "Nice, chess is fun")
+    rt = FakeRuntime(json_replies=[_extract(_fact("hobby", "chess"))])
+    run_consolidation(settings.db_path, rt, RuntimeGate(), settings)
+    assert db.execute("SELECT consolidated_through_turn_id FROM sessions").fetchone()[0] == last
+    # an assistant-only tail after the pointer: no extract call, pointer still advances
+    tail = append_turn(db, emb, 1, "assistant", "Anything else?")
+    rt2 = FakeRuntime()
+    run_consolidation(settings.db_path, rt2, RuntimeGate(), settings)
+    assert _calls(rt2) == 0
+    assert db.execute("SELECT consolidated_through_turn_id FROM sessions").fetchone()[0] == tail

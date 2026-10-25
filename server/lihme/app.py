@@ -59,6 +59,8 @@ def create_app(settings: Settings, runtime: ModelRuntime | None = None) -> FastA
             yield
         finally:
             state.on_activity = lambda: None
+            with state.gate.foreground():  # preempts and cancels an in-flight background run
+                pass
             scheduler.stop()
             _release_lock(lock)
 

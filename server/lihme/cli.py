@@ -78,7 +78,15 @@ def main(argv: list[str] | None = None) -> int:
         from lihme.runtime import make_runtime
         from lihme.runtime.gate import RuntimeGate
 
+        from lihme.proc import pid_alive
+
         settings = load_settings()
+        lock = settings.data_dir / "serve.lock"
+        text = lock.read_text().strip() if lock.exists() else ""
+        if pid_alive(int(text) if text.isdigit() else 0):
+            print(f"lihme consolidate: server is running (pid {text}); it consolidates when idle. "
+                  f"Stop it first, or remove {lock} if it is stale.", file=sys.stderr)
+            return 1
         summary = run_consolidation(settings.db_path, make_runtime(settings), RuntimeGate(), settings)
         print(" ".join(f"{k}={v}" for k, v in asdict(summary).items()))
         return 0
