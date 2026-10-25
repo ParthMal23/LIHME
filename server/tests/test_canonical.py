@@ -215,4 +215,6 @@ def test_normalize_fact_value_dates():
     assert n("2004-08-12", "date", "x") == "2004-08-12"
     assert n("Aug 12, 2004", "text", "x") == "2004-08-12"
     assert n("sometime in May", "date", "start_date") == "sometime in May"
+    assert n("31 February 2004", "date", "birth_date") == "31 February 2004"
+    assert n("Pune", 7, "city") == "pune"
     assert n("The Northbridge University", "text", "university") == "northbridge_university"

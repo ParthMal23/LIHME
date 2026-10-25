@@ -64,7 +64,7 @@ Rules:
 - attribute: lowercase snake_case. Prefer these names: name, age, birth_date, city, hometown, university, degree, year, cgpa, profession, company, project, programming_languages, hobby, allergy, diet, favorite_food, favorite_movie, favorite_music, favorite_sport, routine, travel_mode, visited_place.
 - value: short, one value per fact. List several values as several facts.
 - Resolve relative dates ("last month", "next year") to ISO dates (YYYY-MM-DD) using the "Today is" line. Put the date in valid_from when the fact started then; otherwise use null.
-- statement: one short third-person sentence, for example "Aarav plays chess." Refer to the user by name if the messages state it, otherwise as "The user". Name facts read like "Aarav's name is Aarav Mehta."
+- statement: one short third-person sentence, for example "Riya plays chess." Refer to the user by name if the messages state it, otherwise as "The user". Name facts read like "Riya's name is Riya Sharma."
 - topic_path: 1 to 3 short topic labels, broad to narrow, for example ["Education", "University"].
 - importance: 0 to 1. Use 0.9 for name and birth date, 0.8 for city, university, profession and company, 0.6 for degree, year and grades, 0.4 or less for minor details. Do not give every fact 1.0.
 - source_turn_index: the number in brackets of the message that states the fact.

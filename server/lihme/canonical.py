@@ -141,7 +141,8 @@ def normalize_fact_value(value: str, value_type: str | None, attribute: str) -> 
     """Date-aware value normaliser: ISO for dates, else canonicalize_value."""
     text = (value or "").strip()
     iso = _parse_date(text)
-    dated = (value_type or "").strip().lower() == "date" or attribute in {"birth_date"} or attribute.endswith("_date")
+    vtype = value_type.strip().lower() if isinstance(value_type, str) else ""
+    dated = vtype == "date" or attribute.endswith("_date")
     if iso:
         return iso
     if dated:
