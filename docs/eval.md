@@ -40,3 +40,9 @@ Both mention Northbridge.
 |---|---|
 | What projects has Aarav been working on? | Aarav is currently a software intern doing backend work. He has been learning Rust since March 10, 2026, and he programs in Python for his college projects. However, specific projects he has been work |
 | What sports does Aarav play? | Based on the information you've provided, there is no mention of Aarav playing sports. The details include his age, dietary preferences, learning a programming language, hobby, travel habits, and alle |
+
+## 2026-10-25: attempt 3: porter-stemmed FTS (migration 0002)
+
+- Score: 25/25
+- Recall: p50 27.1 ms, p95 30.9 ms
+

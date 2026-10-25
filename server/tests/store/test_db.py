@@ -18,7 +18,7 @@ def _names(conn):
 
 def test_migrate_creates_tables(tmp_path):
     conn = connect(tmp_path / "t.db")
-    assert migrate(conn, tmp_path / "bk") == 1
+    assert migrate(conn, tmp_path / "bk") == 2
     assert TABLES <= _names(conn)
     metas = {r["table_name"] for r in conn.execute("SELECT table_name FROM embeddings_meta")}
     assert metas == {"fact_vec", "turn_vec"}
@@ -27,10 +27,10 @@ def test_migrate_creates_tables(tmp_path):
 def test_migrate_is_idempotent(tmp_path):
     conn = connect(tmp_path / "t.db")
     bk = tmp_path / "bk"
-    assert migrate(conn, bk) == 1
+    assert migrate(conn, bk) == 2
     conn.execute("INSERT INTO sessions(key, client) VALUES ('k', 'c')")
     conn.commit()
-    assert migrate(conn, bk) == 1
+    assert migrate(conn, bk) == 2
     assert not bk.exists() or not list(bk.glob("lihme-*.db"))
 
 
@@ -63,8 +63,8 @@ def test_backup_taken_before_pending_migration_with_data(tmp_path, monkeypatch):
     conn.commit()
     bk = tmp_path / "bk"
     real = db_mod._migrations()
-    monkeypatch.setattr(db_mod, "_migrations", lambda: [*real, (2, "CREATE TABLE extra (a INTEGER);")])
-    assert migrate(conn, bk) == 2
+    monkeypatch.setattr(db_mod, "_migrations", lambda: [*real, (3, "CREATE TABLE extra (a INTEGER);")])
+    assert migrate(conn, bk) == 3
     assert len(list(bk.glob("lihme-*.db"))) == 1
 
 
@@ -79,3 +79,33 @@ def test_backup_rotation(tmp_path):
     assert len(left) == 10
     assert left == sorted(p.name for p in made)[2:]
     assert sqlite3.connect(made[-1]).execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+
+
+def _add_fact(conn, statement):
+    conn.execute(
+        "INSERT INTO facts(entity, attribute, value, statement, created_by) "
+        "VALUES ('user','project','PantryPal',?,'user')", (statement,))
+    conn.commit()
+
+
+def test_fts_is_stemmed(tmp_path):
+    conn = connect(tmp_path / "t.db")
+    migrate(conn, None)
+    _add_fact(conn, "Aarav has a side project")
+    assert conn.execute("""SELECT 1 FROM facts_fts WHERE facts_fts MATCH '"projects"'""").fetchone()
+
+
+def test_porter_migration_backs_up_and_keeps_fts_rows(tmp_path, monkeypatch):
+    db = tmp_path / "t.db"
+    conn = connect(db)
+    real = db_mod._migrations()
+    monkeypatch.setattr(db_mod, "_migrations", lambda: real[:1])
+    assert migrate(conn, None) == 1  # v1-schema database
+    _add_fact(conn, "Aarav plays cricket")
+    assert not conn.execute("""SELECT 1 FROM facts_fts WHERE facts_fts MATCH '"play"'""").fetchone()
+    monkeypatch.setattr(db_mod, "_migrations", lambda: real)
+    bk = tmp_path / "bk"
+    assert migrate(conn, bk) == 2
+    assert len(list(bk.glob("lihme-*.db"))) == 1
+    for term in ('"cricket"', '"play"'):  # old row survives; stemming now applies to it
+        assert conn.execute("SELECT 1 FROM facts_fts WHERE facts_fts MATCH ?", (term,)).fetchone()
