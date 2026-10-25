@@ -49,25 +49,7 @@ lihme serve              # http://127.0.0.1:11435
 
 Question eval results (22/25 with the 3B model, recall p95 under 30 ms) are in [docs/eval.md](docs/eval.md).
 
-## Using it
-
-Chat normally and facts are picked up in the background. Slash commands manage memory directly:
-
-| Command | Effect |
-|---|---|
-| `/remember <fact>` | Store a fact, updating a close match if one exists |
-| `/update <fact>` | Replace an existing memory |
-| `/delete <query>` | Remove the closest matching memory |
-| `/recall <query>` | Show what retrieval returns |
-
-The **Trace** panel replays a retrieval step by step and highlights each node visited in the tree.
-
-| Endpoint | Purpose |
-|---|---|
-| `POST /chat` | Chat with the agent |
-| `POST /trace` | Step-by-step retrieval trace |
-| `GET /tree` | Memory tree as React Flow nodes and edges |
-| `POST /prune` | Run maintenance: label merge, near-duplicate merge, pruning |
+Endpoints: `/v1/chat/completions`, `/v1/models`, `/api/chat`, `/api/generate`, `/api/tags`, `/health`.
 
 ## Docs
 

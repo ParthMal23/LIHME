@@ -13,7 +13,14 @@ Machine: i7-1165G7 (4 cores / 8 threads), 15.6 GB RAM, no GPU, Windows 11. Model
 | What projects has Aarav been working on? | Aarav is currently a software intern doing backend work. He has been learning Rust since March 10, 2026, and he programs in Python for his college projects. However, specific projects he has been work |
 | What sports does Aarav play? | Based on the information you've provided, there is no mention of Aarav playing sports. The details include his age, dietary preferences, learning a programming language, hobby, travel habits, and alle |
 
-Suspected data issues (questions and answer key not edited): the answer key holds no birthday fact, so "When is Aarav's birthday?" cannot be answered from memory; the model reported the date the user first introduced themselves. "What projects has Aarav been working on?" and "What sports does Aarav play?" are plain recall misses on the 3B model (the PantryPal and cricket facts did not reach the prompt or were ignored). With 22/25 and p95 under 30 ms the exit check passes, so no tuning was done (0 of the 6 allowed attempts used).
+### Findings
+
+All three misses are lexical recall misses, not data or model problems:
+
+- Birthday: the FTS query `"aarav" OR "birthday"` cannot match "Aarav was born on 12 August 2004." (answer key line 4, `birth_date`), and SYNONYM_MAP had no `birthday` entry.
+- Projects and sports: FTS uses the default unicode61 tokenizer with no stemming, so "projects" does not match "project", "sports" does not match "sport", and "play" does not match "plays".
+
+The baseline already passes the exit check (22/25, p95 under 30 ms). The two changes below are logged as separate attempts: attempt 2 adds the birthday synonym, attempt 3 stems FTS tokens with porter.
 
 ## 2026-10-25: manual client check
 
