@@ -12,8 +12,8 @@ from datetime import date
 from lihme.canonical import (
     canonicalize_attribute,
     canonicalize_entity,
-    canonicalize_value,
     canonicalize_value_type,
+    normalize_fact_value,
 )
 from lihme.consolidate.gate import is_noise_turn
 from lihme.runtime.base import ChatMessage, ModelRuntime
@@ -21,7 +21,7 @@ from lihme.store.models import Turn
 
 log = logging.getLogger(__name__)
 
-MAX_TOKENS = 512
+MAX_TOKENS = 768
 
 _STR = {"type": "string"}
 CANDIDATE_SCHEMA: dict = {
@@ -59,15 +59,16 @@ Skip opinions about the conversation, transient states (for example "I'm tired t
 Rules:
 - entity: ALWAYS the literal word "user" for the speaker, even when the speaker gives their own name (never use the speaker's name as the entity). For other people use one word such as "mother", "father", "sister", "friend".
 - The speaker's own name is a fact: entity "user", attribute "name", value the full name (first and last).
-- city is only where the person lives now; a university's location is not their city.
+- city means where the user (or the entity) lives now. Never use city for where a university, company or other institution is located.
+- Dates in value, such as birth_date, must be YYYY-MM-DD.
 - attribute: lowercase snake_case. Prefer these names: name, age, birth_date, city, hometown, university, degree, year, cgpa, profession, company, project, programming_languages, hobby, allergy, diet, favorite_food, favorite_movie, favorite_music, favorite_sport, routine, travel_mode, visited_place.
 - value: short, one value per fact. List several values as several facts.
 - Resolve relative dates ("last month", "next year") to ISO dates (YYYY-MM-DD) using the "Today is" line. Put the date in valid_from when the fact started then; otherwise use null.
-- statement: one short third-person sentence, for example "Aarav lives in Pune." Refer to the user by name if the messages state it, otherwise as "The user".
+- statement: one short third-person sentence, for example "Aarav plays chess." Refer to the user by name if the messages state it, otherwise as "The user". Name facts read like "Aarav's name is Aarav Mehta."
 - topic_path: 1 to 3 short topic labels, broad to narrow, for example ["Education", "University"].
 - importance: 0 to 1. Use 0.9 for name and birth date, 0.8 for city, university, profession and company, 0.6 for degree, year and grades, 0.4 or less for minor details. Do not give every fact 1.0.
 - source_turn_index: the number in brackets of the message that states the fact.
-Keep every field terse: statements under 10 words, no value_type unless needed. Return at most 6 facts, most important first.
+Keep every field terse: statements under 10 words, no value_type unless needed. Each fact appears once, taken from the one message that states it. Return at most 7 facts, most important first.
 Return an empty facts list when there is nothing to extract."""
 
 _ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
@@ -129,7 +130,7 @@ def _parse_item(item: object, turn_ids: Sequence[int]) -> Candidate:
     return Candidate(
         entity=canonicalize_entity(item["entity"]),
         attribute=canonicalize_attribute(item["attribute"]),
-        value=canonicalize_value(item["value"]),
+        value=normalize_fact_value(item["value"], item.get("value_type"), canonicalize_attribute(item["attribute"])),
         value_type=canonicalize_value_type(vtype) if _nonempty(vtype) else "text",
         statement=item["statement"].strip(),
         topic_path=tuple(t.strip() for t in topics),

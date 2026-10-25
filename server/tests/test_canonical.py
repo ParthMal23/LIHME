@@ -206,3 +206,13 @@ class TestRegexInferenceStillWorks:
             domain_label="education",
         )
         assert result["attribute"] == "university"
+
+
+def test_normalize_fact_value_dates():
+    from lihme.canonical import normalize_fact_value as n
+
+    assert n("12 August 2004", "text", "birth_date") == "2004-08-12"
+    assert n("2004-08-12", "date", "x") == "2004-08-12"
+    assert n("Aug 12, 2004", "text", "x") == "2004-08-12"
+    assert n("sometime in May", "date", "start_date") == "sometime in May"
+    assert n("The Northbridge University", "text", "university") == "northbridge_university"

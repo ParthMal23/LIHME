@@ -61,7 +61,7 @@ def test_today_line_present():
     p = _prompt(rt)
     assert "Today is 2026-03-05." in p
     assert "Known so far: Lives in Indore" in p
-    assert rt.calls[0][1][2] == 512
+    assert rt.calls[0][1][2] == 768
     assert rt.calls[0][1][1] is CANDIDATE_SCHEMA
 
 
@@ -126,3 +126,8 @@ def test_real_model_session_01():
     ids = {t.id for t in turns if t.role == "user"}
     assert len(out) >= 3
     assert all(set(c.source_turn_ids) <= ids and c.source_turn_ids for c in out)
+
+
+def test_extract_date_value_iso():
+    _, out = _run([_fact(attribute="birth_date", value="12 August 2004")], TURNS)
+    assert out[0].value == "2004-08-12"

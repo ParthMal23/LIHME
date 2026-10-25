@@ -1,4 +1,5 @@
 import re
+from datetime import date, datetime
 
 FAMILY_ENTITIES = {
     "mother",
@@ -118,6 +119,34 @@ def canonicalize_value(label: str) -> str:
     if numeric_match:
         return cleaned
     return normalize_label(cleaned)
+
+
+_DATE_FORMATS = ("%d %B %Y", "%B %d, %Y", "%d %b %Y", "%b %d, %Y")
+
+
+def _parse_date(text: str) -> str | None:
+    try:
+        return date.fromisoformat(text).isoformat()
+    except ValueError:
+        pass
+    for fmt in _DATE_FORMATS:
+        try:
+            return datetime.strptime(text, fmt).date().isoformat()
+        except ValueError:
+            continue
+    return None
+
+
+def normalize_fact_value(value: str, value_type: str | None, attribute: str) -> str:
+    """Date-aware value normaliser: ISO for dates, else canonicalize_value."""
+    text = (value or "").strip()
+    iso = _parse_date(text)
+    dated = (value_type or "").strip().lower() == "date" or attribute in {"birth_date"} or attribute.endswith("_date")
+    if iso:
+        return iso
+    if dated:
+        return text
+    return canonicalize_value(text)
 
 
 def canonicalize_value_type(label: str) -> str:
