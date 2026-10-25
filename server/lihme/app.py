@@ -6,8 +6,9 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 
-from lihme.api.openai import error_response, router
+from lihme.api import ollama, openai
 from lihme.chat_service import AppState
 from lihme.config import Settings
 from lihme.proc import pid_alive
@@ -56,8 +57,11 @@ def create_app(settings: Settings, runtime: ModelRuntime | None = None) -> FastA
     app.state.lihme = state
 
     @app.exception_handler(RequestValidationError)
-    async def _bad_request(_request, exc):
-        return error_response(400, "invalid request body", "invalid_request_error")
+    async def _bad_request(request, exc):
+        if request.url.path.startswith("/api/"):
+            return JSONResponse({"error": "invalid request body"}, status_code=400)
+        return openai.error_response(400, "invalid request body", "invalid_request_error")
 
-    app.include_router(router)
+    app.include_router(openai.router)
+    app.include_router(ollama.router)
     return app
