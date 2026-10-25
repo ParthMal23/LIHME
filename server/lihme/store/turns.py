@@ -16,8 +16,10 @@ def _row(r: sqlite3.Row) -> Turn:
 
 
 def append_turn(conn, embed: DocEmbedder, session_id: int, role: str, content: str,
-                source: str = "chat", created_at: str | None = None) -> int:
-    vec = embed([content])[0]  # embed before BEGIN: a failing embedder writes nothing
+                source: str = "chat", created_at: str | None = None, vec=None) -> int:
+    """`vec` lets callers pass a precomputed embedding (embedded outside any transaction)."""
+    if vec is None:
+        vec = embed([content])[0]  # embed before BEGIN: a failing embedder writes nothing
     with transaction(conn):
         cur = conn.execute(
             "INSERT INTO turns(session_id, role, content, created_at, source) VALUES (?,?,?,?,?)",

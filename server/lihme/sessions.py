@@ -5,6 +5,7 @@ forked on edited history) and only messages beyond `logged_count` are logged.
 """
 
 import hashlib
+import sqlite3
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -57,18 +58,17 @@ def _as_session(row) -> Session:
     return Session(row["id"], row["client"], row["profile_version_id"], row["logged_count"])
 
 
-def resolve_session(conn, *, client: str, messages: Sequence[ChatMessage],
-                    header_session: str | None) -> Session:
-    prior = _prior(messages)
-    if not prior:
-        raise ValueError("request has no non-system messages")
-    base = header_session or _base_key(client, prior)
+def _lookup(conn, base: str) -> dict:
     rows = conn.execute(
         "SELECT * FROM sessions WHERE key = ? OR substr(key, 1, ?) = ?",
         (base, len(base) + 1, base + "#"),
     ).fetchall()
-    by_k = {k: r for r in rows if (k := _fork_index(r["key"], base)) is not None}
-    with transaction(conn):
+    return {k: r for r in rows if (k := _fork_index(r["key"], base)) is not None}
+
+
+def _resolve_once(conn, client: str, base: str, prior: Sequence[ChatMessage]) -> Session:
+    with transaction(conn, immediate=True):  # lookup + insert under one write lock
+        by_k = _lookup(conn, base)
         for k in sorted(by_k, reverse=True):  # newest fork first
             if _prefix_matches(conn, by_k[k], prior):
                 conn.execute("UPDATE sessions SET last_seen_at = ? WHERE id = ?",
@@ -86,19 +86,40 @@ def resolve_session(conn, *, client: str, messages: Sequence[ChatMessage],
         return Session(cur.lastrowid, client, pid, 0)
 
 
+def resolve_session(conn, *, client: str, messages: Sequence[ChatMessage],
+                    header_session: str | None) -> Session:
+    prior = _prior(messages)
+    if not prior:
+        raise ValueError("request has no non-system messages")
+    base = header_session or _base_key(client, prior)
+    try:
+        return _resolve_once(conn, client, base, prior)
+    except sqlite3.IntegrityError:  # key collision with a concurrent creator: re-resolve once
+        return _resolve_once(conn, client, base, prior)
+
+
+def _bump(conn, session_id: int, n: int) -> None:
+    conn.execute("UPDATE sessions SET logged_count = logged_count + ?, last_seen_at = ? WHERE id = ?",
+                 (n, now_iso(), session_id))
+
+
 def log_new_messages(conn, embed: DocEmbedder, session: Session,
                      messages: Sequence[ChatMessage]) -> list[int]:
-    new = _prior(messages)[session.logged_count:]
-    with transaction(conn):  # atomic: logged_count never drifts from the turns written
-        ids = [append_turn(conn, embed, session.id, m.role, m.content) for m in new]
-        conn.execute("UPDATE sessions SET logged_count = logged_count + ?, last_seen_at = ? WHERE id = ?",
-                     (len(ids), now_iso(), session.id))
+    snap = session.logged_count
+    cand = _prior(messages)[snap:]
+    vecs = embed([m.content for m in cand]) if cand else []  # CPU work before taking the lock
+    with transaction(conn, immediate=True):
+        real = conn.execute("SELECT logged_count FROM sessions WHERE id = ?", (session.id,)).fetchone()[0]
+        skip = max(real - snap, 0)  # another request already logged these
+        ids = [append_turn(conn, embed, session.id, m.role, m.content, vec=v)
+               for m, v in list(zip(cand, vecs))[skip:]]
+        _bump(conn, session.id, len(ids))
     return ids
 
 
 def log_reply(conn, embed: DocEmbedder, session: Session, content: str) -> int:
-    with transaction(conn):
-        tid = append_turn(conn, embed, session.id, "assistant", content)
-        conn.execute("UPDATE sessions SET logged_count = logged_count + 1, last_seen_at = ? WHERE id = ?",
-                     (now_iso(), session.id))
+    vec = embed([content])[0]
+    with transaction(conn, immediate=True):
+        tid = append_turn(conn, embed, session.id, "assistant", content, vec=vec)
+        _bump(conn, session.id, 1)
     return tid

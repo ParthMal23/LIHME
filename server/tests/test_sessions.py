@@ -103,3 +103,28 @@ def test_header_session_wins(conn, embed):
 def test_no_user_message_raises(conn):
     with pytest.raises(ValueError):
         resolve_session(conn, client="c", messages=[M("system", "s")], header_session=None)
+
+
+def test_resolve_key_collision_returns_existing(conn, embed, monkeypatch):
+    import lihme.sessions as ss
+    msgs = [M("user", "race")]
+    existing = resolve_session(conn, client="c", messages=msgs, header_session=None)
+    real = ss._lookup
+    calls = []
+
+    def stale(c, base):
+        calls.append(1)
+        return {} if len(calls) == 1 else real(c, base)
+
+    monkeypatch.setattr(ss, "_lookup", stale)
+    got = resolve_session(conn, client="c", messages=msgs, header_session=None)
+    assert got.id == existing.id and len(calls) == 2
+
+
+def test_stale_session_does_not_duplicate_log(conn, embed):
+    msgs = [M("user", "a"), M("assistant", "b"), M("user", "c")]
+    s = resolve_session(conn, client="c", messages=msgs, header_session=None)
+    log_new_messages(conn, embed, s, msgs)
+    assert log_new_messages(conn, embed, s, msgs) == []
+    assert _count(conn) == 3
+    assert conn.execute("SELECT logged_count FROM sessions").fetchone()[0] == 3

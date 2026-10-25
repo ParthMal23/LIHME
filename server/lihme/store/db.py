@@ -97,12 +97,14 @@ def now_iso() -> str:
 
 
 @contextmanager
-def transaction(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
-    """BEGIN/COMMIT/ROLLBACK on an autocommit connection; joins an open transaction."""
+def transaction(conn: sqlite3.Connection, immediate: bool = False) -> Iterator[sqlite3.Connection]:
+    """BEGIN/COMMIT/ROLLBACK on an autocommit connection; joins an open transaction.
+
+    immediate=True takes the write lock up front (BEGIN IMMEDIATE) for read-then-write."""
     if conn.in_transaction:
         yield conn
         return
-    conn.execute("BEGIN")
+    conn.execute("BEGIN IMMEDIATE" if immediate else "BEGIN")
     try:
         yield conn
         conn.execute("COMMIT")
