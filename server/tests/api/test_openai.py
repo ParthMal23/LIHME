@@ -304,3 +304,16 @@ def test_overflowing_max_tokens_is_400(settings):
                                                    '"max_tokens":1e400}',
                    headers={"Content-Type": "application/json"})
     assert r.status_code == 400
+
+
+def test_huge_max_tokens_is_clamped_to_n_ctx(settings, monkeypatch):
+    seen = []
+
+    def spy(state, req):
+        seen.append(req.max_tokens)
+        return iter(["ok"])
+
+    monkeypatch.setattr("lihme.api.common.handle_chat", spy)
+    with client_for(settings, FakeRuntime()) as c:
+        r = c.post("/v1/chat/completions", json={**BODY, "max_tokens": 10**400})
+    assert r.status_code == 200 and seen == [settings.n_ctx]

@@ -62,7 +62,9 @@ def build_request(request: Request, messages: list[ChatMessage], *, stream: bool
         raise ValueError("request has no non-system messages")
     return ChatRequest(
         client=request.headers.get("user-agent") or "unknown", messages=messages,
-        stream=stream, max_tokens=max_tokens, temperature=temperature,
+        stream=stream,
+        max_tokens=None if max_tokens is None else min(max_tokens, request.app.state.lihme.settings.n_ctx),
+        temperature=temperature,
         session_header=request.headers.get("x-lihme-session"),
     )
 
