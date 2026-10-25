@@ -1,0 +1,188 @@
+"""Idle consolidation: turns -> candidates -> reconciled facts -> profile. Resumable."""
+
+from __future__ import annotations
+
+import json
+import logging
+from collections import Counter
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+from lihme.config import Settings
+from lihme.consolidate.extract import Candidate, extract_candidates
+from lihme.consolidate.profile_build import build_profile
+from lihme.consolidate.reconcile import apply_decision, decide
+from lihme.runtime.base import Cancelled, JsonOutputError
+from lihme.runtime.gate import RuntimeGate
+from lihme.store.backup import backup
+from lihme.store.db import connect, transaction
+from lihme.store.facts import similar_facts
+from lihme.store.models import Turn
+from lihme.store.profile import latest_profile
+from lihme.store.turns import turns_after
+
+log = logging.getLogger(__name__)
+
+MAX_USER_TURNS_PER_BATCH = 4
+
+_PENDING = "SELECT 1 FROM consolidation_candidates WHERE status='pending'"
+_UNSEEN = ("SELECT 1 FROM sessions s WHERE EXISTS (SELECT 1 FROM turns t WHERE t.session_id = s.id "
+           "AND t.id > COALESCE(s.consolidated_through_turn_id, 0))")
+_COUNT_KEY = {"ADD": "added", "UPDATE": "updated", "RETIRE": "retired", "NOOP": "noops"}
+
+
+@dataclass(frozen=True)
+class RunSummary:
+    sessions: int = 0
+    added: int = 0
+    updated: int = 0
+    retired: int = 0
+    noops: int = 0
+    skipped: int = 0
+    suggestions: int = 0
+    cancelled: bool = False
+
+
+def has_work(db_path: Path) -> bool:
+    conn = connect(db_path)
+    try:
+        return (conn.execute(f"{_PENDING} LIMIT 1").fetchone() is not None
+                or conn.execute(f"{_UNSEEN} LIMIT 1").fetchone() is not None)
+    finally:
+        conn.close()
+
+
+def _session_has_work(conn, sid: int) -> bool:
+    return (conn.execute(f"{_PENDING} AND session_id=? LIMIT 1", (sid,)).fetchone() is not None
+            or conn.execute(f"{_UNSEEN} AND s.id=? LIMIT 1", (sid,)).fetchone() is not None)
+
+
+def _batches(turns: list[Turn]) -> list[list[Turn]]:
+    """Batches of up to MAX_USER_TURNS_PER_BATCH user turns; assistant turns ride along."""
+    out: list[list[Turn]] = []
+    cur: list[Turn] = []
+    users = 0
+    for t in turns:
+        cur = [*cur, t]
+        users += t.role == "user"
+        if users == MAX_USER_TURNS_PER_BATCH:
+            out, cur, users = [*out, cur], [], 0
+    return [*out, cur] if cur else out
+
+
+def _log(conn, kind: str, detail: dict) -> None:
+    with transaction(conn):
+        conn.execute("INSERT INTO activity_log(kind, detail_json) VALUES (?,?)", (kind, json.dumps(detail)))
+
+
+def _pointer(conn, sid: int) -> int:
+    return conn.execute("SELECT COALESCE(consolidated_through_turn_id, 0) FROM sessions WHERE id=?",
+                        (sid,)).fetchone()[0]
+
+
+def _set_pointer(conn, sid: int, turn_id: int) -> None:
+    with transaction(conn):
+        conn.execute("UPDATE sessions SET consolidated_through_turn_id=? WHERE id=?", (turn_id, sid))
+
+
+def _advance(conn, sid: int) -> None:
+    """Move the pointer over every leading range whose rows are all done or skipped."""
+    cur = _pointer(conn, sid)
+    rows = conn.execute(
+        "SELECT through_turn_id, SUM(status='pending') FROM consolidation_candidates "
+        "WHERE session_id=? AND through_turn_id>? GROUP BY through_turn_id ORDER BY through_turn_id",
+        (sid, cur)).fetchall()
+    target = cur
+    for through, pending in rows:
+        if pending:
+            break
+        target = through
+    if target != cur:
+        _set_pointer(conn, sid, target)
+
+
+def _to_candidate(raw: str) -> Candidate:
+    d = json.loads(raw)
+    return Candidate(**{**d, "topic_path": tuple(d["topic_path"]), "source_turn_ids": tuple(d["source_turn_ids"])})
+
+
+def _process_row(conn, runtime, cancel, counts: Counter, row_id: int, raw: str) -> None:
+    if cancel.is_set():
+        raise Cancelled()
+    status, detail = "done", None
+    try:
+        cand = _to_candidate(raw)
+        vec = runtime.embed([cand.statement], "document")[0]
+        similar = similar_facts(conn, vec, entity=cand.entity, attribute=cand.attribute)
+        decision = decide(runtime, cand, similar, cancel=cancel)
+        res = apply_decision(conn, lambda t: runtime.embed(t, "document"), cand, decision)
+        counts["suggestions" if res.suggestion_id is not None else _COUNT_KEY[res.action]] += 1
+    except (JsonOutputError, ValueError, KeyError, TypeError) as e:
+        status, detail = "skipped", f"{type(e).__name__}: {e}"
+        counts["skipped"] += 1
+        _log(conn, "consolidate.skip", {"candidate_id": row_id, "error": detail})
+    with transaction(conn):
+        conn.execute("UPDATE consolidation_candidates SET status=?, detail=? WHERE id=?", (status, detail, row_id))
+
+
+def _process_pending(conn, runtime, cancel, counts: Counter, sid: int) -> None:
+    rows = conn.execute("SELECT id, candidate_json FROM consolidation_candidates "
+                        "WHERE session_id=? AND status='pending' ORDER BY id", (sid,)).fetchall()
+    for row_id, raw in rows:
+        _process_row(conn, runtime, cancel, counts, row_id, raw)
+    _advance(conn, sid)
+
+
+def _extract_batch(conn, runtime, cancel, counts: Counter, sid: int, batch: list[Turn]) -> None:
+    through = batch[-1].id
+    prior = latest_profile(conn)
+    try:
+        cands = extract_candidates(runtime, batch, prior.text if prior else "", cancel=cancel)
+    except JsonOutputError as e:  # poison batch: record it and move past rather than retry forever
+        detail = f"{type(e).__name__}: {e}"
+        counts["skipped"] += 1
+        _log(conn, "consolidate.skip", {"session_id": sid, "through_turn_id": through, "error": detail})
+        with transaction(conn):
+            conn.execute("INSERT INTO consolidation_candidates(session_id, through_turn_id, candidate_json,"
+                         " status, detail) VALUES (?,?,'{}','skipped',?)", (sid, through, detail))
+        _set_pointer(conn, sid, through)
+        return
+    if not cands:
+        _set_pointer(conn, sid, through)
+        return
+    with transaction(conn):
+        conn.executemany("INSERT INTO consolidation_candidates(session_id, through_turn_id, candidate_json)"
+                         " VALUES (?,?,?)", [(sid, through, json.dumps(asdict(c))) for c in cands])
+    _process_pending(conn, runtime, cancel, counts, sid)
+
+
+def _run_session(conn, runtime, cancel, counts: Counter, sid: int) -> None:
+    _process_pending(conn, runtime, cancel, counts, sid)  # resume first; never re-extract
+    for batch in _batches(turns_after(conn, sid, _pointer(conn, sid))):
+        if cancel.is_set():
+            raise Cancelled()
+        _extract_batch(conn, runtime, cancel, counts, sid, batch)
+
+
+def run_consolidation(db_path: Path, runtime, gate: RuntimeGate, settings: Settings) -> RunSummary:
+    """Backup, then consolidate every session with unconsolidated work, then rebuild the profile.
+    A suggestion (user-owned fact) counts under `suggestions` only, not under updated/retired."""
+    if not has_work(db_path):
+        return RunSummary()
+    backup(db_path, settings.data_dir / "backups", settings.backups_keep)
+    conn = connect(db_path)
+    counts: Counter = Counter()
+    cancelled = False
+    try:
+        with gate.background() as cancel:
+            try:
+                for (sid,) in conn.execute("SELECT id FROM sessions ORDER BY id").fetchall():
+                    if _session_has_work(conn, sid):
+                        counts["sessions"] += 1
+                        _run_session(conn, runtime, cancel, counts, sid)
+                build_profile(conn, runtime.count_tokens, settings.profile_token_budget)
+            except Cancelled:
+                cancelled = True
+    finally:
+        conn.close()
+    return RunSummary(cancelled=cancelled, **counts)

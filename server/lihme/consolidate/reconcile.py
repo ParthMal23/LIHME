@@ -11,7 +11,7 @@ from typing import Literal
 
 from lihme.canonical import is_single_valued_attribute
 from lihme.consolidate.extract import Candidate
-from lihme.runtime.base import ChatMessage, JsonOutputError, ModelRuntime
+from lihme.runtime.base import ChatMessage, ModelRuntime
 from lihme.store.db import transaction
 from lihme.store.facts import add_fact, get_fact, retire_fact, supersede_fact
 from lihme.store.models import DocEmbedder, Fact, FactInput
@@ -66,13 +66,10 @@ def decide(runtime: ModelRuntime, candidate: Candidate, similar: Sequence[Fact],
     lines = [f"Candidate: {candidate.entity} / {candidate.attribute} = {candidate.value} "
              f"({candidate.statement})", "Existing facts:"]
     lines += [f"[{f.id}] {f.entity} / {f.attribute} = {f.value} ({f.statement})" for f in similar]
-    try:
-        reply = runtime.complete_json(
-            [ChatMessage("system", SYSTEM_PROMPT), ChatMessage("user", "\n".join(lines))],
-            DECISION_SCHEMA, max_tokens=MAX_TOKENS, cancel=cancel)
-    except JsonOutputError:
-        log.warning("reconcile: unparseable decision; coercing to ADD")
-        return Decision("ADD", None)
+    # unparseable output (JsonOutputError) propagates: the worker marks the candidate skipped
+    reply = runtime.complete_json(
+        [ChatMessage("system", SYSTEM_PROMPT), ChatMessage("user", "\n".join(lines))],
+        DECISION_SCHEMA, max_tokens=MAX_TOKENS, cancel=cancel)
     if not isinstance(reply, dict):
         return Decision("ADD", None)
     action, fid = reply.get("action"), reply.get("fact_id")

@@ -10,6 +10,8 @@ from fastapi.responses import JSONResponse
 
 from lihme.api import ollama, openai
 from lihme.chat_service import AppState
+from lihme.consolidate.scheduler import IdleScheduler
+from lihme.consolidate.worker import has_work, run_consolidation
 from lihme.config import Settings
 from lihme.proc import pid_alive
 from lihme.runtime import make_runtime
@@ -48,9 +50,16 @@ def create_app(settings: Settings, runtime: ModelRuntime | None = None) -> FastA
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         _claim_lock(lock)
+        scheduler = IdleScheduler(
+            settings.idle_seconds,
+            lambda: run_consolidation(settings.db_path, state.runtime, state.gate, settings),
+            has_work=lambda: has_work(settings.db_path))
+        state.on_activity = scheduler.touch
         try:
             yield
         finally:
+            state.on_activity = lambda: None
+            scheduler.stop()
             _release_lock(lock)
 
     app = FastAPI(title="LIHME", lifespan=lifespan)

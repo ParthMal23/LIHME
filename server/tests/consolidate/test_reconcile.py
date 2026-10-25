@@ -5,6 +5,7 @@ import pytest
 
 from lihme.consolidate.extract import Candidate
 from lihme.consolidate.reconcile import Decision, apply_decision, decide
+from lihme.runtime.base import JsonOutputError
 from lihme.runtime.fake import FakeRuntime
 from lihme.store.db import connect, migrate
 from lihme.store.facts import add_fact, get_fact, list_facts, retire_fact
@@ -107,11 +108,18 @@ def test_llm_decision_add(conn, embed):
 
 
 @pytest.mark.parametrize("reply", [{"action": "UPDATE", "fact_id": 999},
-                                   {"action": "RETIRE", "fact_id": 999}, "not json"])
-def test_unknown_id_or_bad_json_coerced_to_add(conn, embed, reply):
+                                   {"action": "RETIRE", "fact_id": 999}])
+def test_unknown_id_coerced_to_add(conn, embed, reply):
     fid = _existing(conn, embed, attribute="hobby", value="chess")
     rt = FakeRuntime(json_replies=[reply])
     assert decide(rt, _cand("tea", "drink"), _similar(conn, fid), cancel=None) == Decision("ADD", None)
+
+
+def test_unparseable_decision_raises(conn, embed):
+    fid = _existing(conn, embed, attribute="hobby", value="chess")
+    rt = FakeRuntime(json_replies=["not json"])
+    with pytest.raises(JsonOutputError):
+        decide(rt, _cand("tea", "drink"), _similar(conn, fid), cancel=None)
 
 
 def test_retire_user_fact_becomes_suggestion(conn, embed):

@@ -71,6 +71,17 @@ def main(argv: list[str] | None = None) -> int:
             print(f"lihme {args.command}: {e}", file=sys.stderr)
             return 1
         return 0
+    if args.command == "consolidate":
+        from dataclasses import asdict
+
+        from lihme.consolidate.worker import run_consolidation
+        from lihme.runtime import make_runtime
+        from lihme.runtime.gate import RuntimeGate
+
+        settings = load_settings()
+        summary = run_consolidation(settings.db_path, make_runtime(settings), RuntimeGate(), settings)
+        print(" ".join(f"{k}={v}" for k, v in asdict(summary).items()))
+        return 0
     if args.command == "serve":
         import uvicorn
 
