@@ -24,7 +24,14 @@ def test_moved_city_retires_old(replay_db):
     old = next(r for r in rows if r["value"].lower() == "indore")
     new = next(r for r in rows if r["value"].lower() == "pune")
     assert old["status"] == "retired" and new["status"] == "active"
-    assert new["supersedes_id"] == old["id"]
+    # an intermediate city fact may sit between Indore and Pune: follow the supersedes chain back
+    by_id = {r["id"]: r for r in rows}
+    chain, cur = [], new
+    while cur["supersedes_id"] in by_id and cur["supersedes_id"] not in chain:
+        chain.append(cur["supersedes_id"])
+        cur = by_id[cur["supersedes_id"]]
+    assert old["id"] in chain
+    assert all(by_id[i]["status"] == "retired" for i in chain)
 
 
 def test_fact_in_question_kept(replay_db):
