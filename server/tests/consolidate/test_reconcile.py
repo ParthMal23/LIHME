@@ -7,7 +7,7 @@ from lihme.consolidate.extract import Candidate
 from lihme.consolidate.reconcile import Decision, apply_decision, decide
 from lihme.runtime.fake import FakeRuntime
 from lihme.store.db import connect, migrate
-from lihme.store.facts import add_fact, get_fact, list_facts
+from lihme.store.facts import add_fact, get_fact, list_facts, retire_fact
 from lihme.store.models import FactInput
 from lihme.store.turns import append_turn
 
@@ -73,6 +73,7 @@ def test_user_edited_fact_becomes_suggestion(conn, embed):
     row = conn.execute("SELECT fact_id, candidate_json, status FROM suggestions").fetchone()
     assert row["fact_id"] == fid and row["status"] == "pending"
     assert json.loads(row["candidate_json"])["value"] == "Pune"
+    assert _log_kinds(conn) == ["reconcile.suggestion"]
 
 
 def test_retire_keeps_row(conn, embed):
@@ -111,3 +112,31 @@ def test_unknown_id_or_bad_json_coerced_to_add(conn, embed, reply):
     fid = _existing(conn, embed, attribute="hobby", value="chess")
     rt = FakeRuntime(json_replies=[reply])
     assert decide(rt, _cand("tea", "drink"), _similar(conn, fid), cancel=None) == Decision("ADD", None)
+
+
+def test_retire_user_fact_becomes_suggestion(conn, embed):
+    fid = _existing(conn, embed, by="user")
+    res = apply_decision(conn, embed, _cand(), Decision("RETIRE", fid))
+    assert res.suggestion_id is not None and get_fact(conn, fid).status == "active"
+
+
+def test_update_against_retired_fact_degrades_to_add(conn, embed):
+    fid = _existing(conn, embed)
+    retire_fact(conn, fid)
+    t = append_turn(conn, embed, 1, "user", "I live in Pune")
+    res = apply_decision(conn, embed, _cand(turns=(t,)), Decision("UPDATE", fid))
+    assert res.action == "ADD" and res.fact_id != fid
+    assert get_fact(conn, res.fact_id).supersedes_id is None
+
+
+def test_update_unknown_id_degrades_to_add(conn, embed):
+    _existing(conn, embed, "Indore", "hobby")
+    t = append_turn(conn, embed, 1, "user", "I live in Pune")
+    res = apply_decision(conn, embed, _cand(turns=(t,)), Decision("RETIRE", 999))
+    assert res.action == "ADD" and len(list_facts(conn)) == 2
+
+
+def test_llm_update_with_valid_id(conn, embed):
+    fid = _existing(conn, embed, attribute="hobby", value="chess")
+    rt = FakeRuntime(json_replies=[{"action": "UPDATE", "fact_id": fid}])
+    assert decide(rt, _cand("go", "hobby"), _similar(conn, fid), cancel=None) == Decision("UPDATE", fid)

@@ -73,6 +73,8 @@ def decide(runtime: ModelRuntime, candidate: Candidate, similar: Sequence[Fact],
     except JsonOutputError:
         log.warning("reconcile: unparseable decision; coercing to ADD")
         return Decision("ADD", None)
+    if not isinstance(reply, dict):
+        return Decision("ADD", None)
     action, fid = reply.get("action"), reply.get("fact_id")
     ids = {f.id for f in similar}
     if action in ("UPDATE", "RETIRE", "NOOP") and (isinstance(fid, bool) or fid not in ids):
@@ -89,11 +91,13 @@ def _log(conn, kind: str, detail: dict) -> None:
                      (kind, json.dumps(detail)))
 
 
-def _suggest(conn, fact_id: int, action: str, candidate: Candidate) -> int:
+def _suggest(conn, fact_id: int, action: str, candidate: Candidate, detail: dict) -> int:
     payload = {**asdict(candidate), "action": action}
-    with transaction(conn):
-        return conn.execute("INSERT INTO suggestions(fact_id, candidate_json) VALUES (?,?)",
-                            (fact_id, json.dumps(payload))).lastrowid
+    with transaction(conn):  # suggestion and its log row commit together
+        sid = conn.execute("INSERT INTO suggestions(fact_id, candidate_json) VALUES (?,?)",
+                           (fact_id, json.dumps(payload))).lastrowid
+        _log(conn, "reconcile.suggestion", {**detail, "suggestion_id": sid})
+    return sid
 
 
 def _creator(conn, turn_ids: Sequence[int]) -> str:
@@ -106,17 +110,22 @@ def _creator(conn, turn_ids: Sequence[int]) -> str:
 
 def apply_decision(conn, embed: DocEmbedder, candidate: Candidate, decision: Decision) -> ApplyResult:
     action, target = decision.action, decision.fact_id
+    if action in ("UPDATE", "RETIRE"):
+        try:
+            live = target is not None and get_fact(conn, target).status == "active"
+        except KeyError:
+            live = False
+        if not live:
+            log.warning("reconcile: %s targets missing/inactive fact %r; degrading to ADD", action, target)
+            action, target = "ADD", None
     detail = {"action": action, "fact_id": target, "entity": candidate.entity,
               "attribute": candidate.attribute, "value": candidate.value}
     if action == "NOOP":
         _log(conn, "reconcile.noop", detail)
         return ApplyResult(action, target, None)
     if action in ("UPDATE", "RETIRE"):
-        if target is None:
-            raise ValueError(f"{action} requires a fact_id")
         if get_fact(conn, target).created_by == "user":
-            sid = _suggest(conn, target, action, candidate)
-            _log(conn, "reconcile.suggestion", {**detail, "suggestion_id": sid})
+            sid = _suggest(conn, target, action, candidate, detail)
             return ApplyResult(action, target, sid)
         if action == "RETIRE":
             retire_fact(conn, target)
@@ -130,5 +139,6 @@ def apply_decision(conn, embed: DocEmbedder, candidate: Candidate, decision: Dec
         fid = supersede_fact(conn, embed, target, fi, candidate.source_turn_ids, by)
     else:
         fid = add_fact(conn, embed, fi, candidate.source_turn_ids, by)
+    # separate best-effort audit write: add/supersede embed before BEGIN, so no outer transaction
     _log(conn, f"reconcile.{action.lower()}", {**detail, "new_fact_id": fid})
     return ApplyResult(action, fid, None)
