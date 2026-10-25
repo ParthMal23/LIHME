@@ -1,0 +1,188 @@
+"""Candidate extraction: ask the local model for dated fact candidates as constrained JSON."""
+
+from __future__ import annotations
+
+import logging
+import re
+import threading
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import date
+
+from lihme.canonical import (
+    canonicalize_attribute,
+    canonicalize_entity,
+    canonicalize_value,
+    canonicalize_value_type,
+)
+from lihme.consolidate.gate import is_noise_turn
+from lihme.runtime.base import ChatMessage, ModelRuntime
+from lihme.store.models import Turn
+
+log = logging.getLogger(__name__)
+
+MAX_TOKENS = 512
+
+_STR = {"type": "string"}
+CANDIDATE_SCHEMA: dict = {
+    "type": "object",
+    "properties": {
+        "facts": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "entity": _STR,
+                    "attribute": _STR,
+                    "value": _STR,
+                    "value_type": _STR,
+                    "statement": _STR,
+                    "topic_path": {"type": "array", "items": _STR, "minItems": 1, "maxItems": 3},
+                    "valid_from": {"type": ["string", "null"]},
+                    "importance": {"type": "number", "minimum": 0, "maximum": 1},
+                    "source_turn_index": {"type": "integer"},
+                },
+                "required": [
+                    "entity", "attribute", "value", "statement",
+                    "topic_path", "importance", "source_turn_index",
+                ],
+            },
+        }
+    },
+    "required": ["facts"],
+}
+
+SYSTEM_PROMPT = """\
+You extract memory facts from a user's chat messages.
+Extract only stable, durable facts about the user and about the people, places and things in their life.
+Skip opinions about the conversation, transient states (for example "I'm tired today") and anything the assistant said.
+Rules:
+- entity: ALWAYS the literal word "user" for the speaker, even when the speaker gives their own name (never use the speaker's name as the entity). For other people use one word such as "mother", "father", "sister", "friend".
+- The speaker's own name is a fact: entity "user", attribute "name", value the full name (first and last).
+- city is only where the person lives now; a university's location is not their city.
+- attribute: lowercase snake_case. Prefer these names: name, age, birth_date, city, hometown, university, degree, year, cgpa, profession, company, project, programming_languages, hobby, allergy, diet, favorite_food, favorite_movie, favorite_music, favorite_sport, routine, travel_mode, visited_place.
+- value: short, one value per fact. List several values as several facts.
+- Resolve relative dates ("last month", "next year") to ISO dates (YYYY-MM-DD) using the "Today is" line. Put the date in valid_from when the fact started then; otherwise use null.
+- statement: one short third-person sentence, for example "Aarav lives in Pune." Refer to the user by name if the messages state it, otherwise as "The user".
+- topic_path: 1 to 3 short topic labels, broad to narrow, for example ["Education", "University"].
+- importance: 0 to 1. Use 0.9 for name and birth date, 0.8 for city, university, profession and company, 0.6 for degree, year and grades, 0.4 or less for minor details. Do not give every fact 1.0.
+- source_turn_index: the number in brackets of the message that states the fact.
+Keep every field terse: statements under 10 words, no value_type unless needed. Return at most 6 facts, most important first.
+Return an empty facts list when there is nothing to extract."""
+
+_ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+@dataclass(frozen=True)
+class Candidate:
+    entity: str
+    attribute: str
+    value: str
+    value_type: str
+    statement: str
+    topic_path: tuple[str, ...]
+    valid_from: str | None
+    importance: float
+    source_turn_ids: tuple[int, ...]
+
+
+def _sendable(turn: Turn) -> bool:
+    return (
+        turn.role == "user"
+        and not turn.redacted
+        and turn.content.strip() != "[removed]"
+        and not is_noise_turn(turn.content)
+    )
+
+
+def _nonempty(v: object) -> bool:
+    return isinstance(v, str) and bool(v.strip())
+
+
+def _iso_date(v: object) -> str | None:
+    m = _ISO_DATE.match(v.strip()) if isinstance(v, str) else None
+    if not m:
+        return None
+    try:
+        return date.fromisoformat(m.group()).isoformat()
+    except ValueError:
+        return None
+
+
+def _parse_item(item: object, turn_ids: Sequence[int]) -> Candidate:
+    """Validate and canonicalise one raw item; raise ValueError describing the first problem."""
+    if not isinstance(item, dict):
+        raise ValueError("not an object")
+    for key in ("entity", "attribute", "value", "statement"):
+        if not _nonempty(item.get(key)):
+            raise ValueError(f"bad {key}")
+    topics = item.get("topic_path")
+    if not (isinstance(topics, list) and 1 <= len(topics) <= 3 and all(_nonempty(t) for t in topics)):
+        raise ValueError("bad topic_path")
+    imp = item.get("importance")
+    if isinstance(imp, bool) or not isinstance(imp, (int, float)):
+        raise ValueError("bad importance")
+    idx = item.get("source_turn_index")
+    if isinstance(idx, bool) or not isinstance(idx, int) or not 1 <= idx <= len(turn_ids):
+        raise ValueError("bad source_turn_index")
+    vtype = item.get("value_type")
+    return Candidate(
+        entity=canonicalize_entity(item["entity"]),
+        attribute=canonicalize_attribute(item["attribute"]),
+        value=canonicalize_value(item["value"]),
+        value_type=canonicalize_value_type(vtype) if _nonempty(vtype) else "text",
+        statement=item["statement"].strip(),
+        topic_path=tuple(t.strip() for t in topics),
+        valid_from=_iso_date(item.get("valid_from")),
+        importance=min(1.0, max(0.0, float(imp))),
+        source_turn_ids=(turn_ids[idx - 1],),
+    )
+
+
+def _dedupe(cands: Sequence[Candidate]) -> list[Candidate]:
+    merged: dict[tuple[str, str, str], Candidate] = {}
+    for c in cands:
+        key = (c.entity, c.attribute, c.value)
+        prev = merged.get(key)
+        if prev is None:
+            merged[key] = c
+            continue
+        best = c if c.importance > prev.importance else prev
+        ids = tuple(sorted({*prev.source_turn_ids, *c.source_turn_ids}))
+        merged[key] = Candidate(**{**best.__dict__, "source_turn_ids": ids})
+    return list(merged.values())
+
+
+def extract_candidates(
+    runtime: ModelRuntime,
+    turns: Sequence[Turn],
+    prior_summary: str,
+    *,
+    cancel: threading.Event | None = None,
+) -> list[Candidate]:
+    sent = [t for t in turns if _sendable(t)]
+    if not sent:
+        return []
+    today = _iso_date(turns[-1].created_at) or date.today().isoformat()
+    lines = [f"Today is {today}."]
+    if prior_summary.strip():
+        lines.append(f"Known so far: {prior_summary.strip()}")
+    lines.extend(f"[{i}] {t.content.strip()}" for i, t in enumerate(sent, 1))
+    reply = runtime.complete_json(
+        [ChatMessage("system", SYSTEM_PROMPT), ChatMessage("user", "\n".join(lines))],
+        CANDIDATE_SCHEMA,
+        max_tokens=MAX_TOKENS,
+        cancel=cancel,
+    )
+    raw = reply.get("facts")
+    if not isinstance(raw, list):
+        log.warning("extract: 'facts' is not a list; no candidates")
+        return []
+    ids = [t.id for t in sent]
+    out: list[Candidate] = []
+    for item in raw:
+        try:
+            out.append(_parse_item(item, ids))
+        except ValueError as exc:
+            log.warning("extract: dropped invalid item (%s): %r", exc, item)
+    return _dedupe(out)
