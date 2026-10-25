@@ -22,6 +22,7 @@ def main(argv: list[str] | None = None) -> int:
                            default=["chat", "embed"])
         if name == "seed":
             p.add_argument("--direct", action="store_true")
+            p.add_argument("--replay", action="store_true")
             p.add_argument("--seed-dir", type=Path)
         if name == "eval":
             p.add_argument("--seed-dir", type=Path)
@@ -143,6 +144,21 @@ def main(argv: list[str] | None = None) -> int:
         res = load_seed_direct(conn, partial(make_runtime(settings).embed, kind="document"),
                                args.seed_dir or default_seed_dir())
         print(f"seeded {res.sessions} sessions, {res.turns} turns, {res.facts} facts")
+        return 0
+    if args.command == "seed" and args.replay:
+        from lihme.replay import replay_seed
+        from lihme.runtime import make_runtime
+        from lihme.runtime.gate import RuntimeGate
+        from lihme.seed import default_seed_dir
+        from lihme.store.db import connect, migrate
+
+        settings = load_settings()
+        conn = connect(settings.db_path)
+        migrate(conn, None)
+        conn.close()
+        report = replay_seed(settings.db_path, make_runtime(settings), RuntimeGate(), settings,
+                             args.seed_dir or default_seed_dir())
+        print(report.format())
         return 0
     print(f"lihme {args.command}: not implemented")
     return 2
