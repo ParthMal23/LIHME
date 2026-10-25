@@ -77,7 +77,7 @@ def decide(runtime: ModelRuntime, candidate: Candidate, similar: Sequence[Fact],
         return Decision("ADD", None)
     action, fid = reply.get("action"), reply.get("fact_id")
     ids = {f.id for f in similar}
-    if action in ("UPDATE", "RETIRE", "NOOP") and (isinstance(fid, bool) or fid not in ids):
+    if action in ("UPDATE", "RETIRE", "NOOP") and (isinstance(fid, bool) or not isinstance(fid, int) or fid not in ids):
         log.warning("reconcile: %s targets unknown fact %r; coercing to ADD", action, fid)
         return Decision("ADD", None)
     if action not in ACTIONS:
@@ -116,8 +116,10 @@ def apply_decision(conn, embed: DocEmbedder, candidate: Candidate, decision: Dec
         except KeyError:
             live = False
         if not live:
-            log.warning("reconcile: %s targets missing/inactive fact %r; degrading to ADD", action, target)
-            action, target = "ADD", None
+            # a stale RETIRE has nothing left to retire; adding its candidate could store a negation
+            degraded = "NOOP" if action == "RETIRE" else "ADD"
+            log.warning("reconcile: %s targets missing/inactive fact %r; degrading to %s", action, target, degraded)
+            action, target = degraded, None
     detail = {"action": action, "fact_id": target, "entity": candidate.entity,
               "attribute": candidate.attribute, "value": candidate.value}
     if action == "NOOP":
@@ -139,6 +141,6 @@ def apply_decision(conn, embed: DocEmbedder, candidate: Candidate, decision: Dec
         fid = supersede_fact(conn, embed, target, fi, candidate.source_turn_ids, by)
     else:
         fid = add_fact(conn, embed, fi, candidate.source_turn_ids, by)
-    # separate best-effort audit write: add/supersede embed before BEGIN, so no outer transaction
+    # separate audit write: add/supersede embed before BEGIN, so they cannot share an outer transaction
     _log(conn, f"reconcile.{action.lower()}", {**detail, "new_fact_id": fid})
     return ApplyResult(action, fid, None)

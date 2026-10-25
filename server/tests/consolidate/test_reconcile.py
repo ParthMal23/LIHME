@@ -132,8 +132,15 @@ def test_update_against_retired_fact_degrades_to_add(conn, embed):
 def test_update_unknown_id_degrades_to_add(conn, embed):
     _existing(conn, embed, "Indore", "hobby")
     t = append_turn(conn, embed, 1, "user", "I live in Pune")
-    res = apply_decision(conn, embed, _cand(turns=(t,)), Decision("RETIRE", 999))
+    res = apply_decision(conn, embed, _cand(turns=(t,)), Decision("UPDATE", 999))
     assert res.action == "ADD" and len(list_facts(conn)) == 2
+
+
+def test_retire_unknown_id_degrades_to_noop(conn, embed):
+    _existing(conn, embed, "Indore", "hobby")
+    t = append_turn(conn, embed, 1, "user", "I live in Pune")
+    res = apply_decision(conn, embed, _cand(turns=(t,)), Decision("RETIRE", 999))
+    assert res.action == "NOOP" and len(list_facts(conn)) == 1
 
 
 def test_llm_update_with_valid_id(conn, embed):
