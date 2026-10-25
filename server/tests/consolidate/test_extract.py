@@ -1,14 +1,17 @@
 import json
 import logging
+import re
 from pathlib import Path
 
 import pytest
 
 from lihme.config import load_settings
-from lihme.consolidate.extract import CANDIDATE_SCHEMA, Candidate, extract_candidates
-from lihme.runtime.base import ChatMessage, JsonOutputError
+from lihme.consolidate.extract import CANDIDATE_SCHEMA, Candidate, KnownLabels, extract_candidates
+from lihme.runtime.base import JsonOutputError
 from lihme.runtime.fake import FakeRuntime
 from lihme.store.models import Turn
+
+SEED = Path(__file__).parents[3] / "seed/aarav"
 
 
 def _t(i, content, role="user", redacted=False, at="2026-03-01 10:00:00"):
@@ -16,125 +19,190 @@ def _t(i, content, role="user", redacted=False, at="2026-03-01 10:00:00"):
 
 
 def _fact(**kw):
-    base = dict(entity="user", attribute="city", value="Pune", valid_from=None, source_turn_index=1)
+    base = dict(entity="user", attribute="city", value="Pune", statement="The user lives in Pune.",
+                importance=0.8, valid_from=None, source_turn_index=1)
     return {**base, **kw}
 
 
-def _run(facts, turns, prior=""):
+def _run(facts, turns, labels=KnownLabels(), on_drop=None):
     rt = FakeRuntime(json_replies=[{"facts": facts}])
-    return rt, extract_candidates(rt, turns, prior, cancel=None)
+    return rt, extract_candidates(rt, turns, labels, cancel=None, on_drop=on_drop)
 
 
-TURNS = [_t(10, "I live in Pune."), _t(11, "Sure.", role="assistant"), _t(12, "I work at Kestrel Labs in Pune.")]
+TURNS = [_t(10, "I live in Pune and work at Kestrel Labs.")]
 
 
-def _prompt(rt):
-    msgs = rt.calls[0][1][0]
-    return "\n".join(m.content for m in msgs)
+def _user_msg(rt):
+    return rt.calls[0][1][0][1].content
 
 
 def test_extract_maps_turn_ids():
-    _, out = _run([_fact(source_turn_index=2, attribute="company", value="Kestrel Labs")], TURNS)
-    assert out[0].source_turn_ids == (12,)
+    _, out = _run([_fact(attribute="company", value="Kestrel Labs")], TURNS)
+    assert out[0].source_turn_ids == (10,)
     assert isinstance(out[0], Candidate)
 
 
-def test_extract_canonicalises_attribute():
-    _, out = _run([_fact(attribute="Job", entity="User", value="Kestrel Labs", source_turn_index=2)], TURNS)
-    assert (out[0].attribute, out[0].entity, out[0].value, out[0].value_type) == (
-        "profession", "user", "kestrel_labs", "text")
+def test_free_labels_canonicalised_not_restricted():
+    _, out = _run([_fact(attribute="Job", entity="User", value="Kestrel Labs"),
+                   _fact(attribute="Pet Name", entity="Mom", value="Pune")], TURNS)
+    assert [(c.entity, c.attribute, c.value) for c in out] == [
+        ("user", "profession", "kestrel_labs"), ("mother", "pet_name", "pune")]
 
 
-def test_code_fills_topic_importance_statement_and_type():
-    turns = [_t(1, "My mom is 50 and I was born 12 August 2004.")]
+def test_model_statement_and_importance_kept():
+    _, out = _run([_fact(statement=" The user lives in Pune. ", importance=0.35)], TURNS)
+    assert (out[0].statement, out[0].importance) == ("The user lives in Pune.", 0.35)
+
+
+def test_importance_clamped_and_bad_importance_dropped():
+    _, out = _run([_fact(importance=3), _fact(attribute="company", value="Kestrel", importance="high")], TURNS)
+    assert [c.importance for c in out] == [1.0]
+
+
+def test_value_type_derived_from_value():
+    turns = [_t(1, "My mom is 50 and I was born 12 August 2004 in Pune.")]
     _, out = _run([_fact(entity="mother", attribute="age", value="50"),
-                   _fact(attribute="birth_date", value="12 August 2004"),
-                   _fact(attribute="city", value="Pune", source_turn_index=1)], turns)
-    age, born = out[0], out[1]
-    assert (age.topic_path, age.value_type, age.statement) == (("Family",), "number", "The user's mother's age is 50.")
-    assert (born.topic_path, born.importance, born.value_type) == (("Identity",), 0.9, "date")
-    assert len(out) == 2  # Pune is not in the text
+                   _fact(attribute="birthday", value="12 August 2004"),
+                   _fact(attribute="city", value="Pune")], turns)
+    assert [(c.value, c.value_type) for c in out] == [("50", "number"), ("2004-08-12", "date"), ("pune", "text")]
 
 
-def test_other_and_unknown_attributes_or_entities_dropped():
-    turns = [_t(1, "I live in Pune with Kim.")]
-    _, out = _run([_fact(attribute="other", value="Pune"), _fact(attribute="pet_name", value="Pune"),
-                   _fact(entity="cat", value="Pune"), _fact()], turns)
-    assert [(c.entity, c.attribute) for c in out] == [("user", "city")]
+def test_topic_path_derived_without_lists():
+    _, out = _run([_fact(attribute="favorite_food"), _fact(entity="older sister", attribute="name")], TURNS)
+    assert [c.topic_path for c in out] == [("Favorite food",), ("People", "Older sister")]
 
 
-def test_schema_has_only_small_item_with_enums():
+def test_other_label_is_kept():
+    _, out = _run([_fact(attribute="other")], TURNS)
+    assert [c.attribute for c in out] == ["other"]
+
+
+def test_schema_has_free_string_labels():
     item = CANDIDATE_SCHEMA["properties"]["facts"]["items"]
-    assert set(item["properties"]) == {"entity", "attribute", "value", "valid_from", "source_turn_index"}
-    assert "other" in item["properties"]["attribute"]["enum"] and "user" in item["properties"]["entity"]["enum"]
+    assert set(item["properties"]) == {"entity", "attribute", "value", "statement", "importance",
+                                       "valid_from", "source_turn_index"}
+    assert "enum" not in item["properties"]["entity"] and "enum" not in item["properties"]["attribute"]
 
 
-def test_prompt_is_short_and_generic():
-    from lihme.consolidate.extract import SYSTEM_PROMPT
-    body = SYSTEM_PROMPT.split("Today is", 1)[0]
-    assert len([ln for ln in body.splitlines() if ln.strip()]) <= 12
-    for word in ("Aarav", "Pune", "Indore", "Kestrel", "Brightline", "Northbridge", "Kabir", "Jaipur", "Goa"):
-        assert word not in SYSTEM_PROMPT
+def test_known_labels_line_sent():
+    rt, _ = _run([], TURNS, KnownLabels(("user", "sister"), ("city", "hobby")))
+    assert "Labels already used: entities: user, sister; attributes: city, hobby" in _user_msg(rt)
+
+
+def test_empty_known_labels_line_says_none():
+    rt, _ = _run([], TURNS)
+    assert "Labels already used: none" in _user_msg(rt)
 
 
 def test_noise_turns_not_sent():
-    turns = [_t(1, "I live in Pune."), _t(2, "thanks"), _t(3, "I like tea.")]
-    rt, out = _run([_fact(source_turn_index=2, attribute="favorite_food", value="tea")], turns)
-    p = _prompt(rt)
+    turns = [_t(1, "thanks"), _t(2, "Sure.", role="assistant"), _t(3, "I like tea.")]
+    rt, out = _run([_fact(attribute="drink", value="tea")], turns)
+    p = _user_msg(rt)
     assert "thanks" not in p and "Sure." not in p
-    assert "[2] I like tea." in p
+    assert "[1] I like tea." in p
     assert out[0].source_turn_ids == (3,)
 
 
-def test_today_line_present():
+def test_today_line_and_call_shape():
     rt, _ = _run([], [_t(1, "I live in Pune.", at="2026-03-01 10:00:00"),
-                      _t(2, "I like tea.", at="2026-03-05T08:00:00+00:00")], prior="Lives in Indore")
-    p = rt.calls[0][1][0][1].content
-    assert "Today is 2026-03-05." in p
+                      _t(2, "I like tea.", at="2026-03-05T08:00:00+00:00")])
+    assert "Today is 2026-03-05." in _user_msg(rt)
     assert rt.calls[0][1][2] == 768
     assert rt.calls[0][1][1] is CANDIDATE_SCHEMA
-
-
-def test_known_so_far_never_sent():
-    rt, _ = _run([], TURNS, prior="Lives in Indore")
-    assert "Known so far" not in _prompt(rt) and "Indore" not in rt.calls[0][1][0][1].content
 
 
 def test_no_sendable_turns_skips_model():
     rt = FakeRuntime()
     turns = [_t(1, "thanks"), _t(2, "hi", role="assistant"), _t(3, "[removed]"),
              _t(4, "I live in Pune.", redacted=True)]
-    assert extract_candidates(rt, turns, "", cancel=None) == []
+    assert extract_candidates(rt, turns, KnownLabels(), cancel=None) == []
     assert rt.calls == []
 
 
-def test_invalid_items_dropped_individually(caplog):
-    good = _fact()
-    bad = [_fact(entity=""), _fact(value=""), _fact(value=3), _fact(attribute="other"),
-           _fact(source_turn_index=9), _fact(source_turn_index=True), _fact(entity="cat"), "junk"]
+def test_invalid_items_dropped_and_reported(caplog):
+    bad = [_fact(entity=""), _fact(value=""), _fact(value=3), _fact(statement=""), _fact(attribute="!!"),
+           _fact(source_turn_index=9), _fact(source_turn_index=True), "junk"]
+    drops = []
     with caplog.at_level(logging.WARNING):
-        _, out = _run(bad + [good], TURNS)
+        _, out = _run(bad + [_fact()], TURNS, on_drop=lambda reason, item: drops.append(reason))
     assert len(out) == 1
+    assert len(drops) == len(bad) and all(drops)
     assert len([r for r in caplog.records if r.levelno == logging.WARNING]) == len(bad)
 
 
 def test_valid_from_normalised():
     _, out = _run([_fact(valid_from="2026-02-01T00:00:00"),
-                   _fact(attribute="company", value="Kestrel Labs", source_turn_index=2, valid_from="last month")], TURNS)
-    assert (out[0].importance, out[0].valid_from) == (0.8, "2026-02-01")
-    assert out[1].valid_from is None
+                   _fact(attribute="company", value="Kestrel Labs", valid_from="last month")], TURNS)
+    assert out[0].valid_from == "2026-02-01" and out[1].valid_from is None
 
 
-def test_dedup_unions_sources():
-    _, out = _run([_fact(source_turn_index=1), _fact(source_turn_index=2, value="pune")], TURNS)
-    assert len(out) == 1
-    assert out[0].source_turn_ids == (10, 12)
+def test_dedup_keeps_most_important():
+    _, out = _run([_fact(), _fact(value="pune", importance=0.9)], TURNS)
+    assert len(out) == 1 and out[0].importance == 0.9
 
 
 def test_malformed_response_raises():
     rt = FakeRuntime(json_replies=["not json"])
     with pytest.raises(JsonOutputError):
-        extract_candidates(rt, TURNS, "", cancel=None)
+        extract_candidates(rt, TURNS, KnownLabels(), cancel=None)
+
+
+def test_hallucinated_value_dropped():
+    _, out = _run([_fact(attribute="name", value="Zorblax Quimby")], TURNS)
+    assert out == []
+
+
+def test_date_exempt_from_grounding():
+    _, out = _run([_fact(attribute="birthday", value="12 August 2004")], TURNS)
+    assert out[0].value == "2004-08-12"
+
+
+def test_every_number_must_appear_as_whole_number():
+    turns = [_t(1, "My CGPA is 8.4 and I am 21.")]
+    _, out = _run([_fact(attribute="cgpa", value="8.1"), _fact(attribute="cgpa", value="8.4"),
+                   _fact(attribute="age", value="21"), _fact(attribute="age", value="2"),
+                   _fact(attribute="age", value="25 years"), _fact(attribute="age", value="21 years")], turns)
+    assert sorted(c.value for c in out) == ["21", "21_years", "8.4"]
+
+
+def test_short_value_needs_whole_word():
+    turns = [_t(1, "I play go on weekends.")]
+    _, out = _run([_fact(attribute="game", value="go"), _fact(attribute="game", value="we")], turns)
+    assert [c.value for c in out] == ["go"]
+
+
+def test_stopwords_do_not_ground():
+    _, out = _run([_fact(attribute="pet", value="the cat")], [_t(1, "I went to the shop.")])
+    assert out == []
+
+
+@pytest.mark.parametrize("v", ["unknown", "Null", "N/A", "none"])
+def test_placeholder_values_dropped(v):
+    _, out = _run([_fact(value=v)], [_t(1, f"My city is {v}.")])
+    assert out == []
+
+
+def _seed_terms() -> set[str]:
+    """Every answer-key value plus every capitalised mid-sentence word in the seed sessions."""
+    key = json.loads((SEED / "answer_key.json").read_text("utf-8"))
+    terms = {e["value"] for e in key}
+    for path in (SEED / "sessions").glob("*.json"):
+        for t in json.loads(path.read_text("utf-8"))["turns"]:
+            for sentence in re.split(r"[.!?]", t["content"]):
+                words = (w.strip(",;:'\"()") for w in sentence.split()[1:])
+                terms |= {w for w in words if len(w) > 1 and w[0].isupper() and not w.startswith("I'")}
+    return terms
+
+
+def test_prompts_share_nothing_with_seed():
+    from lihme.consolidate import reconcile
+    from lihme.consolidate.extract import SYSTEM_PROMPT
+
+    terms = _seed_terms()
+    assert len(terms) > 40
+    for prompt in (SYSTEM_PROMPT, reconcile.SYSTEM_PROMPT):
+        leaked = [t for t in terms if re.search(rf"(?<![\w.]){re.escape(t)}(?!\w)", prompt, re.I)]
+        assert leaked == []
 
 
 @pytest.mark.slow
@@ -145,62 +213,12 @@ def test_real_model_session_01():
         pytest.skip("GGUF models missing; run `lihme fetch-models`")
     from lihme.runtime.llamacpp import LlamaCppRuntime
 
-    raw = json.loads((Path(__file__).parents[3] / "seed/aarav/sessions/01.json").read_text("utf-8"))
+    raw = json.loads((SEED / "sessions/01.json").read_text("utf-8"))
     turns = [_t(100 + i, x["content"], role=x["role"], at="2026-02-24 13:30:00")
              for i, x in enumerate(raw["turns"])]
-    out = extract_candidates(LlamaCppRuntime(s), turns, "", cancel=None)
+    out = extract_candidates(LlamaCppRuntime(s), turns, KnownLabels(), cancel=None)
     for c in out:
         print(c)
     ids = {t.id for t in turns if t.role == "user"}
     assert len(out) >= 3
     assert all(set(c.source_turn_ids) <= ids and c.source_turn_ids for c in out)
-
-
-def test_extract_date_value_iso():
-    _, out = _run([_fact(attribute="birth_date", value="12 August 2004")], TURNS)
-    assert out[0].value == "2004-08-12"
-
-
-def test_hallucinated_value_dropped():
-    _, out = _run([_fact(entity="user", attribute="name", value="Zorblax Quimby", source_turn_index=1)], TURNS)
-    assert out == []
-
-
-def test_grounded_value_kept_and_date_exempt():
-    _, out = _run([_fact(value="Pune"), _fact(attribute="birth_date", value="12 August 2004")], TURNS)
-    assert [c.value for c in out] == ["pune", "2004-08-12"]
-
-
-def test_wrong_source_index_repointed_to_grounding_turn():
-    _, out = _run([_fact(value="Kestrel Labs", attribute="company", source_turn_index=1)], TURNS)
-    assert out[0].source_turn_ids == (12,)
-
-
-def test_number_absent_from_turn_dropped_present_kept():
-    turns = [_t(1, "My CGPA is 8.4 and I am 21.")]
-    _, out = _run([_fact(attribute="cgpa", value="8.1"),
-                   _fact(attribute="cgpa", value="8.4"),
-                   _fact(attribute="age", value="21"),
-                   _fact(attribute="age", value="2")], turns)
-    assert sorted((c.attribute, c.value) for c in out) == [("age", "21"), ("cgpa", "8.4")]
-
-
-def test_self_name_requires_introduction():
-    turns = [_t(1, "Hi, I'm Jo Park, nice to meet you."), _t(2, "My friend Kim Lee is great.")]
-    _, out = _run([_fact(attribute="name", value="Jo Park", source_turn_index=1),
-                   _fact(attribute="name", value="Kim Lee", source_turn_index=2),
-                   _fact(entity="friend", attribute="name", value="Kim Lee", source_turn_index=2)], turns)
-    assert [(c.entity, c.value) for c in out] == [("user", "jo_park"), ("friend", "kim_lee")]
-
-
-def test_visited_place_needs_travel_word():
-    turns = [_t(1, "The evenings in Pune are breezy."), _t(2, "I visited Goa last winter.")]
-    _, out = _run([_fact(attribute="visited_place", value="Pune", source_turn_index=1),
-                   _fact(attribute="visited_place", value="Goa", source_turn_index=2)], turns)
-    assert [c.value for c in out] == ["goa"]
-
-
-def test_numeric_value_on_text_attribute_dropped():
-    turns = [_t(1, "It is 41 degrees today and I am 21.")]
-    _, out = _run([_fact(attribute="degree", value="41"), _fact(attribute="age", value="21")], turns)
-    assert [(c.attribute, c.value) for c in out] == [("age", "21")]

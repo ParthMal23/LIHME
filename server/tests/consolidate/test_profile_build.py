@@ -31,15 +31,15 @@ def count(text):
     return len(text.split())
 
 
-def test_identity_before_preferences(conn, embed):
+def test_importance_orders_regardless_of_label(conn, embed):
     _add(conn, embed, "user", "favorite_food", "likes pizza", 0.9)
     _add(conn, embed, "user", "name", "name is Asha", 0.1)
     _add(conn, embed, "mother", "hobby", "mother paints", 0.5)
-    _add(conn, embed, "user", "profession", "works as engineer", 0.1)
-    _add(conn, embed, "user", "pet", "has a dog", 0.9)
+    _add(conn, embed, "user", "profession", "works as engineer", 0.3)
+    _add(conn, embed, "user", "pet", "has a dog", 0.95)
     pv = build_profile(conn, count, 1000)
-    assert pv.text.splitlines() == ["- name is Asha", "- works as engineer", "- mother paints",
-                                    "- likes pizza", "- has a dog"]
+    assert pv.text.splitlines() == ["- has a dog", "- likes pizza", "- mother paints",
+                                    "- works as engineer", "- name is Asha"]
     assert len(pv.fact_ids) == 5
 
 
@@ -69,18 +69,18 @@ def test_no_facts_returns_none(conn):
     assert build_profile(conn, count, 100) is None
 
 
-def test_dual_class_identity_wins(conn, embed):
-    _add(conn, embed, "user", "profession", "works as engineer", 0.9)
-    _add(conn, embed, "mother", "name", "mother is Rita", 0.1)
-    assert build_profile(conn, count, 100).text.splitlines() == [
-        "- mother is Rita", "- works as engineer"]
-
-
-def test_importance_orders_within_class(conn, embed):
-    _add(conn, embed, "user", "city", "lives in Pune", 0.3)
+def test_importance_beats_recency(conn, embed):
+    a = _add(conn, embed, "user", "city", "lives in Pune", 0.3)
     _add(conn, embed, "user", "name", "name is Asha", 0.9)
+    conn.execute("UPDATE facts SET last_recalled_at = '2026-01-01T00:00:00Z' WHERE id = ?", (a,))
     assert build_profile(conn, count, 100).text.splitlines() == [
         "- name is Asha", "- lives in Pune"]
+
+
+def test_id_breaks_full_tie(conn, embed):
+    _add(conn, embed, "user", "pet", "has a dog")
+    _add(conn, embed, "user", "hobby", "plays chess")
+    assert build_profile(conn, count, 100).text.splitlines() == ["- has a dog", "- plays chess"]
 
 
 def test_recalled_before_never_recalled_on_tie(conn, embed):

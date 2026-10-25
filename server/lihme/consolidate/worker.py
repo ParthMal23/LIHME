@@ -9,7 +9,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from lihme.config import Settings
-from lihme.consolidate.extract import Candidate, extract_candidates
+from lihme.consolidate.extract import Candidate, KnownLabels, extract_candidates
 from lihme.consolidate.profile_build import build_profile
 from lihme.consolidate.reconcile import apply_decision, decide
 from lihme.runtime.base import Cancelled, JsonOutputError
@@ -18,12 +18,13 @@ from lihme.store.backup import backup
 from lihme.store.db import connect, transaction
 from lihme.store.facts import similar_facts
 from lihme.store.models import Turn
-from lihme.store.profile import latest_profile
 from lihme.store.turns import turns_after
 
 log = logging.getLogger(__name__)
 
 MAX_USER_TURNS_PER_BATCH = 1
+KNOWN_ATTRIBUTES = 30
+KNOWN_ENTITIES = 10
 
 _PENDING = "SELECT 1 FROM consolidation_candidates WHERE status='pending'"
 _UNSEEN = ("SELECT 1 FROM sessions s WHERE EXISTS (SELECT 1 FROM turns t WHERE t.session_id = s.id "
@@ -133,11 +134,23 @@ def _process_pending(conn, runtime, cancel, counts: Counter, sid: int) -> None:
     _advance(conn, sid)
 
 
+def _top_labels(conn, column: str, limit: int) -> tuple[str, ...]:
+    rows = conn.execute(f"SELECT {column}, COUNT(*) n FROM facts WHERE status='active' "
+                        f"GROUP BY {column} ORDER BY n DESC, {column} LIMIT ?", (limit,))
+    return tuple(r[0] for r in rows)
+
+
+def known_labels(conn) -> KnownLabels:
+    """The most used active-fact labels in this store, so the model reuses rather than re-coins them."""
+    return KnownLabels(_top_labels(conn, "entity", KNOWN_ENTITIES), _top_labels(conn, "attribute", KNOWN_ATTRIBUTES))
+
+
 def _extract_batch(conn, runtime, cancel, counts: Counter, sid: int, batch: list[Turn]) -> None:
     through = batch[-1].id
-    prior = latest_profile(conn)
+    drop = lambda reason, item: _log(conn, "extract.drop", {  # noqa: E731
+        "session_id": sid, "through_turn_id": through, "reason": reason, "item": item})
     try:
-        cands = extract_candidates(runtime, batch, prior.text if prior else "", cancel=cancel)
+        cands = extract_candidates(runtime, batch, known_labels(conn), cancel=cancel, on_drop=drop)
     except JsonOutputError as e:  # poison batch: record it and move past rather than retry forever
         detail = f"{type(e).__name__}: {e}"
         counts["skipped"] += 1

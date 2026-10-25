@@ -8,7 +8,6 @@ Sources (DB-, extractor- and pruner-dependent tests were not ported):
 
 from lihme.canonical import (
     infer_metadata_from_memory,
-    is_single_valued_attribute,
     normalize_label,
 )
 
@@ -145,31 +144,6 @@ class TestEntityToAttributeFallback:
 
 
 # ---------------------------------------------------------------------------
-# Single-valued attribute detection
-# ---------------------------------------------------------------------------
-
-class TestSingleValuedAttributes:
-    def test_standard_single_valued(self):
-        for attr in ["name", "age", "cgpa", "birthday", "university", "profession"]:
-            assert is_single_valued_attribute(attr), f"{attr} should be single-valued"
-
-    def test_newly_added_single_valued(self):
-        for attr in ["nickname", "origin_city", "mother_tongue", "sleep_schedule",
-                      "morning_routine", "vehicle", "eyesight", "gaming_setup",
-                      "dream_destination", "career_goal", "academic_year"]:
-            assert is_single_valued_attribute(attr), f"{attr} should be single-valued"
-
-    def test_favorite_wildcard(self):
-        for attr in ["favorite_food", "favorite_color", "favorite_xyz"]:
-            assert is_single_valued_attribute(attr), f"{attr} should be single-valued"
-
-    def test_multi_valued_attributes(self):
-        for attr in ["programming_languages", "frameworks", "cricket", "running",
-                      "photography", "reading", "tech_opinion"]:
-            assert not is_single_valued_attribute(attr), f"{attr} should NOT be single-valued"
-
-
-# ---------------------------------------------------------------------------
 # Regex-based inference still works
 # ---------------------------------------------------------------------------
 
@@ -194,7 +168,6 @@ class TestRegexInferenceStillWorks:
             "The user's favorite food is butter chicken with garlic naan"
         )
         assert result["attribute"] == "favorite_food"
-        assert result["single_valued"]
 
     def test_profession_inference(self):
         result = infer_metadata_from_memory("The user works as a backend engineer")
@@ -218,3 +191,9 @@ def test_normalize_fact_value_dates():
     assert n("31 February 2004", "date", "birth_date") == "31 February 2004"
     assert n("Pune", 7, "city") == "pune"
     assert n("The Northbridge University", "text", "university") == "northbridge_university"
+
+
+def test_content_words_skip_short_and_stopwords():
+    from lihme.canonical import content_words
+
+    assert content_words("The cat_and the Hat in a box") == {"cat", "hat", "box"}

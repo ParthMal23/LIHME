@@ -44,16 +44,29 @@ def _log_kinds(conn):
     return [r[0] for r in conn.execute("SELECT kind FROM activity_log ORDER BY id")]
 
 
-def test_single_valued_change_updates_without_llm(conn, embed):
+def test_changed_value_asks_model_then_updates(conn, embed):
     fid = _existing(conn, embed, 'Analyst', 'profession')
-    rt = FakeRuntime()
+    rt = FakeRuntime(json_replies=[{"action": "UPDATE", "fact_id": fid}])
     d = decide(rt, _cand('Engineer', 'profession'), _similar(conn, fid), cancel=None)
-    assert d == Decision("UPDATE", fid) and rt.calls == []
+    assert d == Decision("UPDATE", fid) and len(rt.calls) == 1
     t = append_turn(conn, embed, 1, "user", "I live in Pune")
     res = apply_decision(conn, embed, _cand('Engineer', 'profession', turns=(t,)), d)
     assert res.action == "UPDATE"
     assert [f.value for f in list_facts(conn)] == ["Engineer"]
     assert get_fact(conn, fid).status == "retired"
+
+
+def test_no_attribute_is_forced_to_update(conn, embed):
+    fid = _existing(conn, embed, "Indore", "city")
+    rt = FakeRuntime(json_replies=[{"action": "ADD", "fact_id": None}])
+    assert decide(rt, _cand("Pune", "city"), _similar(conn, fid), cancel=None) == Decision("ADD", None)
+    assert len(rt.calls) == 1
+
+
+def test_schema_and_prompt_have_no_retire():
+    from lihme.consolidate.reconcile import DECISION_SCHEMA, SYSTEM_PROMPT
+    assert DECISION_SCHEMA["properties"]["action"]["enum"] == ["ADD", "UPDATE", "NOOP"]
+    assert "RETIRE" not in SYSTEM_PROMPT
 
 
 def test_same_value_is_noop(conn, embed):
@@ -177,13 +190,6 @@ def test_llm_retire_becomes_add(conn, embed):
     fid = _existing(conn, embed, attribute="hobby", value="chess")
     rt = FakeRuntime(json_replies=[{"action": "RETIRE", "fact_id": fid}])
     assert decide(rt, _cand("go", "hobby"), _similar(conn, fid), cancel=None) == Decision("ADD", None)
-
-
-def test_city_change_updates_without_llm(conn, embed):
-    fid = _existing(conn, embed)
-    rt = FakeRuntime()
-    assert decide(rt, _cand(), _similar(conn, fid), cancel=None) == Decision("UPDATE", fid)
-    assert rt.calls == []
 
 
 def test_duplicate_suggestion_reuses_pending(conn, embed):

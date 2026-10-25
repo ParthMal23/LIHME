@@ -1,3 +1,4 @@
+import json
 import threading
 import time
 
@@ -142,3 +143,20 @@ def test_trailing_assistant_turn_advances_without_extract(db, settings):
     run_consolidation(settings.db_path, rt2, RuntimeGate(), settings)
     assert _calls(rt2) == 0
     assert db.execute("SELECT consolidated_through_turn_id FROM sessions").fetchone()[0] == tail
+
+
+def test_known_labels_from_active_facts(db, settings):
+    _turns(db, 2)
+    rt = FakeRuntime(json_replies=[_extract(_fact("hobby", "chess"), _fact("pastime", "shogi"))])
+    run_consolidation(settings.db_path, rt, RuntimeGate(), settings)
+    second = [c for k, c in rt.calls if k == "complete_json"][-1][0][1].content
+    assert "Labels already used: entities: user; attributes: hobby, pastime" in second
+    assert worker.known_labels(db).attributes == ("hobby", "pastime")
+
+
+def test_dropped_candidate_logged(db, settings):
+    _turns(db, 1)
+    rt = FakeRuntime(json_replies=[_extract(_fact("hobby", "unknown"), _fact("hobby", "zorblax"))])
+    run_consolidation(settings.db_path, rt, RuntimeGate(), settings)
+    rows = [json.loads(r[0]) for r in db.execute("SELECT detail_json FROM activity_log WHERE kind='extract.drop'")]
+    assert [r["reason"] for r in rows] == ["placeholder value", "value not grounded in source turn"]

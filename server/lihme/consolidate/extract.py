@@ -1,20 +1,21 @@
-"""Candidate extraction: ask the local model for dated fact candidates as constrained JSON."""
+"""Candidate extraction: the local model decides which facts matter and labels them freely."""
 
 from __future__ import annotations
 
 import logging
 import re
 import threading
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import date
 
 from lihme.canonical import (
     canonicalize_attribute,
     canonicalize_entity,
+    content_words,
     normalize_fact_value,
+    normalize_label,
 )
-from lihme.consolidate.attributes import ATTRIBUTE_ENUM, ATTRIBUTES, ENTITIES, NUMERIC, describe
 from lihme.consolidate.gate import is_noise_turn
 from lihme.runtime.base import ChatMessage, ModelRuntime
 from lihme.store.models import Turn
@@ -31,13 +32,16 @@ CANDIDATE_SCHEMA: dict = {
             "items": {
                 "type": "object",
                 "properties": {
-                    "entity": {"type": "string", "enum": list(ENTITIES)},
-                    "attribute": {"type": "string", "enum": list(ATTRIBUTE_ENUM)},
+                    "entity": {"type": "string"},
+                    "attribute": {"type": "string"},
                     "value": {"type": "string"},
+                    "statement": {"type": "string"},
+                    "importance": {"type": "number"},
                     "valid_from": {"type": ["string", "null"]},
                     "source_turn_index": {"type": "integer"},
                 },
-                "required": ["entity", "attribute", "value", "valid_from", "source_turn_index"],
+                "required": ["entity", "attribute", "value", "statement", "importance",
+                             "valid_from", "source_turn_index"],
             },
         }
     },
@@ -45,35 +49,55 @@ CANDIDATE_SCHEMA: dict = {
 }
 
 SYSTEM_PROMPT = """\
-You extract memory facts from a user's chat messages.
-A fact is a stable detail about the user or someone in their life. Skip moods, opinions and anything the assistant said.
-entity is "user" for the speaker. For a relative or friend use the relationship word (mother, father, sister, brother, friend, partner, child).
-attribute is one of the allowed names. Use "other" only when nothing fits.
-value is the bare thing ("cricket", "train"), never a sentence, and holds ONE thing. Several things become several facts.
-Weather, temperature and mood are never facts.
-A place is a fact only if the user lives, studies, works there, or travelled there by choice.
-A job change ("I left X and joined Y") gives only the new company.
-Dates are ISO (YYYY-MM-DD), worked out from "Today is". Put the date a fact started in valid_from, else null.
+You read a user's chat message and pick out the facts worth remembering about them.
+You decide what is important. Keep durable facts that would still matter in a later conversation; skip moods, weather, passing remarks, questions and anything the assistant said.
+Each fact has:
+- entity: "user" for the speaker. For someone else, their relation to the user (brother, aunt, coworker); their facts use that entity.
+- attribute: a short snake_case label. Reuse a label from "Labels already used" when it means the same thing, otherwise coin one.
+- value: the bare value, ONE thing, in the user's words. Several things make several facts.
+- statement: one short third-person sentence stating the fact.
+- importance: 0 to 1, how much the fact matters for knowing this person.
+- valid_from: the ISO date (YYYY-MM-DD) the fact became true, worked out from "Today is", else null.
+- source_turn_index: the number in brackets.
 Never guess and never write placeholders. Small talk gives an empty list.
-source_turn_index is the number in brackets of the message that states the fact.
 
 Today is 2026-05-10.
-[1] I'm 19, doing a diploma in Marine Biology at Lakemont College, second year. I'm vegan.
-{"facts":[{"entity":"user","attribute":"age","value":"19","valid_from":null,"source_turn_index":1},{"entity":"user","attribute":"degree","value":"diploma in Marine Biology","valid_from":null,"source_turn_index":1},{"entity":"user","attribute":"university","value":"Lakemont College","valid_from":null,"source_turn_index":1},{"entity":"user","attribute":"year","value":"second year","valid_from":null,"source_turn_index":1},{"entity":"user","attribute":"diet","value":"vegan","valid_from":null,"source_turn_index":1}]}
+Labels already used: entities: user; attributes: workplace, home_city
+[1] I'm 34, a nurse at Fairview Clinic, and I can't eat shellfish.
+{"facts":[{"entity":"user","attribute":"age","value":"34","statement":"The user is 34 years old.","importance":0.6,"valid_from":null,"source_turn_index":1},{"entity":"user","attribute":"job","value":"nurse","statement":"The user works as a nurse.","importance":0.8,"valid_from":null,"source_turn_index":1},{"entity":"user","attribute":"workplace","value":"Fairview Clinic","statement":"The user works at Fairview Clinic.","importance":0.7,"valid_from":null,"source_turn_index":1},{"entity":"user","attribute":"food_allergy","value":"shellfish","statement":"The user is allergic to shellfish.","importance":0.9,"valid_from":null,"source_turn_index":1}]}
 
 Today is 2026-05-10.
-[1] My sister Mira is 15 and my best friend is Tomas. My favorite movie is Harbor Lights. I play squash on weekends. I grew up in Oslo but live in Lyon now.
-{"facts":[{"entity":"sister","attribute":"name","value":"Mira","valid_from":null,"source_turn_index":1},{"entity":"sister","attribute":"age","value":"15","valid_from":null,"source_turn_index":1},{"entity":"friend","attribute":"name","value":"Tomas","valid_from":null,"source_turn_index":1},{"entity":"user","attribute":"favorite_sport","value":"squash","valid_from":null,"source_turn_index":1},{"entity":"user","attribute":"favorite_movie","value":"Harbor Lights","valid_from":null,"source_turn_index":1},{"entity":"user","attribute":"hometown","value":"Oslo","valid_from":null,"source_turn_index":1},{"entity":"user","attribute":"city","value":"Lyon","valid_from":null,"source_turn_index":1}]}
+Labels already used: entities: user; attributes: age, job
+[1] My brother Teo moved to Halden two weeks ago. I like knitting and the cello.
+{"facts":[{"entity":"brother","attribute":"name","value":"Teo","statement":"The user's brother is Teo.","importance":0.6,"valid_from":null,"source_turn_index":1},{"entity":"brother","attribute":"home_city","value":"Halden","statement":"The user's brother lives in Halden.","importance":0.4,"valid_from":"2026-04-26","source_turn_index":1},{"entity":"user","attribute":"hobby","value":"knitting","statement":"The user likes knitting.","importance":0.5,"valid_from":null,"source_turn_index":1},{"entity":"user","attribute":"hobby","value":"cello","statement":"The user plays the cello.","importance":0.5,"valid_from":null,"source_turn_index":1}]}
 
 Today is 2026-05-10.
-[1] I left Orbitex last week and joined Maplewood Systems. I code in Ruby and Kotlin, and I take the bus to work every morning.
-{"facts":[{"entity":"user","attribute":"company","value":"Maplewood Systems","valid_from":"2026-05-03","source_turn_index":1},{"entity":"user","attribute":"programming_languages","value":"Ruby","valid_from":null,"source_turn_index":1},{"entity":"user","attribute":"programming_languages","value":"Kotlin","valid_from":null,"source_turn_index":1},{"entity":"user","attribute":"routine","value":"takes the bus to work every morning","valid_from":null,"source_turn_index":1}]}
+Labels already used: entities: user, brother; attributes: hobby, name
+[1] We adopted a beagle called Pip yesterday!
+{"facts":[{"entity":"dog","attribute":"name","value":"Pip","statement":"The user's dog, a beagle, is called Pip.","importance":0.6,"valid_from":"2026-05-09","source_turn_index":1}]}
 
 Today is 2026-05-10.
-[1] Ha, nice weather today, isn't it?
+Labels already used: entities: user; attributes: hobby
+[1] Ha, slow afternoon. How do magnets work anyway?
 {"facts":[]}"""
 
 _ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+_NUMBER = re.compile(r"\d+(?:\.\d+)?")
+_PURE_NUMBER = re.compile(r"[+-]?\d+(?:\.\d+)?")
+_PLACEHOLDERS = frozenset({"unknown", "null", "n_a", "none"})
+
+
+@dataclass(frozen=True)
+class KnownLabels:
+    """The store's most used active-fact labels, offered to the model for reuse."""
+    entities: tuple[str, ...] = ()
+    attributes: tuple[str, ...] = ()
+
+    def line(self) -> str:
+        if not (self.entities or self.attributes):
+            return "Labels already used: none"
+        return (f"Labels already used: entities: {', '.join(self.entities)}; "
+                f"attributes: {', '.join(self.attributes)}")
 
 
 @dataclass(frozen=True)
@@ -112,82 +136,71 @@ def _iso_date(v: object) -> str | None:
         return None
 
 
-_WORD = re.compile(r"[a-z]{3,}")
-_NUM = re.compile(r"\d+(?:\.\d+)?")
-_SELF_NAME = re.compile(
-    r"\b(?:my name is|my name's|i'm|i am|call me|this is|name's)\s+([a-z'-]+(?:\s+[a-z'-]+){0,3})", re.I)
+def _value_type(norm: str) -> str:
+    if _iso_date(norm) == norm:
+        return "date"
+    return "number" if _PURE_NUMBER.fullmatch(norm) else "text"
 
 
-def _contains(value: str, text: str) -> bool:
-    words, nums = _WORD.findall(value.lower()), _NUM.findall(value)
+def _whole(token: str, text: str) -> bool:
+    return re.search(rf"(?<![\w.]){re.escape(token)}(?!\w|\.\d)", text, re.I) is not None
+
+
+def _grounded(value: str, text: str) -> bool:
+    """Every number must appear as a whole number; else one content word must appear;
+    else (a short value such as "go") the whole value must appear as a word."""
+    nums = _NUMBER.findall(value)
+    if nums:
+        return all(_whole(n, text) for n in nums)
+    words = content_words(value)
     if words:
         return any(w in text.lower() for w in words)
-    return bool(nums) and all(re.search(rf"(?<![\d.]){re.escape(n)}(?![\d]|\.\d)", text) for n in nums)
+    return _whole(value.strip(), text)
 
 
-def _grounded_index(item: dict, idx: int, texts: Sequence[str]) -> int:
-    """1-based turn index that contains the value: the cited turn first, else any turn in the batch.
-    Raises ValueError for a value found nowhere (hallucination guard). Dates are exempt; a number or a
-    value with no 3-letter word must appear with the same digits."""
-    if str(item["attribute"]).strip().lower().endswith("_date"):
-        return idx
-    value = item["value"]
-    if not _WORD.findall(value.lower()) and not _NUM.findall(value):
-        return idx
-    for i in [idx, *range(1, len(texts) + 1)]:
-        if _contains(value, texts[i - 1]):
-            return i
-    raise ValueError("value not grounded in source turn")
+def _humanize(label: str) -> str:
+    return label.replace("_", " ").capitalize()
 
 
-_TRAVEL = re.compile(r"\b(?:visit|went|go|gone|been|trip|travel|flew|fly|drove|holiday|vacation)", re.I)
+def _topic_path(entity: str, attribute: str) -> tuple[str, ...]:
+    return (_humanize(attribute),) if entity == "user" else ("People", _humanize(entity))
 
 
-def _check_travel(item: dict, text: str) -> None:
-    """A visited_place needs a travel word in its source turn (weather and commute chat names places too)."""
-    if canonicalize_attribute(item["attribute"]) == "visited_place" and not _TRAVEL.search(text):
-        raise ValueError("visited_place without a travel word")
-
-
-def _check_self_name(item: dict, text: str) -> None:
-    """The speaker's own name must follow a first-person naming phrase in the source turn."""
-    if canonicalize_entity(item["entity"]) != "user" or canonicalize_attribute(item["attribute"]) != "name":
-        return
-    words = _WORD.findall(item["value"].lower()) or item["value"].lower().split()
-    if not any(w in m.group(1).lower() for m in _SELF_NAME.finditer(text) for w in words):
-        raise ValueError("name is not a self-introduction")
+def _importance(v: object) -> float:
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        raise ValueError("bad importance")
+    return min(1.0, max(0.0, float(v)))
 
 
 def _parse_item(item: object, turn_ids: Sequence[int], texts: Sequence[str]) -> Candidate:
-    """Validate one raw item and fill topic, importance, value type and statement from the table."""
+    """Validate one raw item against general guards only; no label is ever rejected for its name."""
     if not isinstance(item, dict):
         raise ValueError("not an object")
-    for key in ("entity", "attribute", "value"):
+    for key in ("entity", "attribute", "value", "statement"):
         if not _nonempty(item.get(key)):
             raise ValueError(f"bad {key}")
     entity, attribute = canonicalize_entity(item["entity"]), canonicalize_attribute(item["attribute"])
-    if entity not in ENTITIES:
-        raise ValueError("unknown entity")
-    if attribute not in ATTRIBUTES:
-        raise ValueError("unknown attribute")
+    if not entity or not attribute:
+        raise ValueError("label has no letters")
     idx = item.get("source_turn_index")
     if isinstance(idx, bool) or not isinstance(idx, int) or not 1 <= idx <= len(turn_ids):
         raise ValueError("bad source_turn_index")
-    idx = _grounded_index(item, idx, texts)
-    if attribute not in NUMERIC and not attribute.endswith("_date") and not re.search(r"[a-z]", item["value"], re.I):
-        raise ValueError("text attribute with a numeric value")
-    _check_self_name(item, texts[idx - 1])
-    _check_travel(item, texts[idx - 1])
-    topics, importance, vtype, statement = describe(entity, attribute, item["value"])
+    raw = item["value"].strip()
+    if normalize_label(raw) in _PLACEHOLDERS:
+        raise ValueError("placeholder value")
+    norm = normalize_fact_value(raw, None, attribute)
+    vtype = _value_type(norm)
+    if vtype != "date" and not _grounded(raw, texts[idx - 1]):
+        raise ValueError("value not grounded in source turn")
     return Candidate(
         entity=entity,
         attribute=attribute,
-        value=normalize_fact_value(item["value"], vtype, attribute),
+        value=norm,
         value_type=vtype,
-        statement=statement,
-        topic_path=topics,
+        statement=item["statement"].strip(),
+        topic_path=_topic_path(entity, attribute),
         valid_from=_iso_date(item.get("valid_from")),
-        importance=importance,
+        importance=_importance(item.get("importance")),
         source_turn_ids=(turn_ids[idx - 1],),
     )
 
@@ -209,15 +222,17 @@ def _dedupe(cands: Sequence[Candidate]) -> list[Candidate]:
 def extract_candidates(
     runtime: ModelRuntime,
     turns: Sequence[Turn],
-    prior_summary: str,
+    known_labels: KnownLabels = KnownLabels(),
     *,
     cancel: threading.Event | None = None,
+    on_drop: Callable[[str, object], None] | None = None,
 ) -> list[Candidate]:
+    """`on_drop(reason, item)` is called for every candidate the guards reject."""
     sent = [t for t in turns if _sendable(t)]
     if not sent:
         return []
     today = _iso_date(turns[-1].created_at) or date.today().isoformat()
-    lines = [f"Today is {today}."]
+    lines = [f"Today is {today}.", known_labels.line()]
     lines.extend(f"[{i}] {t.content.strip()}" for i, t in enumerate(sent, 1))
     reply = runtime.complete_json(
         [ChatMessage("system", SYSTEM_PROMPT), ChatMessage("user", "\n".join(lines))],
@@ -236,4 +251,6 @@ def extract_candidates(
             out.append(_parse_item(item, ids, [t.content for t in sent]))
         except ValueError as exc:
             log.warning("extract: dropped invalid item (%s): %r", exc, item)
+            if on_drop is not None:
+                on_drop(str(exc), item)
     return _dedupe(out)

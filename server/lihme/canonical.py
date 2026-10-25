@@ -48,50 +48,18 @@ VALUE_TYPE_ALIASES = {
     "company": "organization",
 }
 
-SINGLE_VALUED_ATTRIBUTES = {
-    "name",
-    "nickname",
-    "age",
-    "city",
-    "hometown",
-    "degree",
-    "year",
-    "diet",
-    "profession",
-    "company",
-    "university",
-    "school",
-    "cgpa",
-    "gpa",
-    "birthday",
-    "birth_date",
-    "birth_year",
-    "origin_city",
-    "mother_tongue",
-    "academic_year",
-    "current_job",
-    "summary",
-    "spoken_languages",
-    "sleep_schedule",
-    "morning_routine",
-    "vehicle",
-    "eyesight",
-    "gaming_setup",
-    "dream_destination",
-    "career_goal",
-    "favorite_food",
-    "favorite_drink",
-    "favorite_movie",
-    "favorite_artist",
-    "favorite_sport",
-    "favorite_restaurant",
-}
+# General English function words: never evidence that a value came from a turn.
+STOPWORDS = frozenset({
+    "the", "and", "for", "with", "from", "that", "this", "are", "was", "were", "has", "have", "had",
+    "his", "her", "its", "not", "but", "you", "your", "our", "their", "they", "she", "him", "who",
+    "into", "onto", "about", "user", "users",
+})
+_WORD = re.compile(r"[a-z]{3,}")
 
 
-def is_single_valued_attribute(attribute: str) -> bool:
-    if not attribute:
-        return False
-    return attribute in SINGLE_VALUED_ATTRIBUTES or attribute.startswith("favorite_")
+def content_words(text: str) -> frozenset[str]:
+    """Lowercased 3+ letter words of `text`, minus STOPWORDS (underscores split words)."""
+    return frozenset(w for w in _WORD.findall((text or "").lower()) if w not in STOPWORDS)
 
 
 def normalize_label(label: str) -> str:
@@ -299,5 +267,4 @@ def infer_metadata_from_memory(content: str, trace_label: str = "", category_lab
         "attribute": attribute,
         "value_text": value_text,
         "value_type": canonicalize_value_type(value_type),
-        "single_valued": is_single_valued_attribute(attribute),
     }

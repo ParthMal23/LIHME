@@ -9,7 +9,6 @@ from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from typing import Literal
 
-from lihme.canonical import is_single_valued_attribute
 from lihme.consolidate.extract import Candidate
 from lihme.runtime.base import ChatMessage, ModelRuntime
 from lihme.store.db import transaction
@@ -20,7 +19,7 @@ from lihme.store.topics import get_or_create_path
 log = logging.getLogger(__name__)
 
 MAX_TOKENS = 64
-ACTIONS = ("ADD", "UPDATE", "RETIRE", "NOOP")
+ACTIONS = ("ADD", "UPDATE", "NOOP")
 
 DECISION_SCHEMA: dict = {
     "type": "object",
@@ -31,19 +30,28 @@ DECISION_SCHEMA: dict = {
     "required": ["action", "fact_id"],
 }
 
-SYSTEM_PROMPT = """\
-You reconcile a new memory fact candidate against existing stored facts.
-Reply with an action and the id of the existing fact it applies to:
-- ADD: the candidate is new information (fact_id null).
-- UPDATE: the candidate replaces an existing fact whose value is now outdated.
-- RETIRE: the candidate says an existing fact is no longer true.
-- NOOP: the candidate repeats an existing fact.
-fact_id must be one of the listed ids for UPDATE, RETIRE and NOOP."""
+SYSTEM_PROMPT = """A new fact about a person arrived. Stored facts with the same entity and attribute are listed.
+Decide what the new fact means for them:
+- UPDATE: the value changed and the new one replaces a stored one (fact_id = the stored fact it replaces).
+- ADD: the new value and the stored ones are all true at the same time (fact_id null).
+- NOOP: the new fact says the same thing as a stored one (fact_id = that fact).
+
+Example of a replacement:
+Candidate: user / home_city = lisbon (The user moved to Lisbon.)
+Existing facts:
+[4] user / home_city = porto (The user lives in Porto.)
+{"action":"UPDATE","fact_id":4}
+
+Example of a second value:
+Candidate: user / hobby = swimming (The user enjoys swimming.)
+Existing facts:
+[7] user / hobby = chess (The user plays chess.)
+{"action":"ADD","fact_id":null}"""
 
 
 @dataclass(frozen=True)
 class Decision:
-    action: Literal["ADD", "UPDATE", "RETIRE", "NOOP"]
+    action: Literal["ADD", "UPDATE", "RETIRE", "NOOP"]  # RETIRE only from the API, never the model
     fact_id: int | None
 
 
@@ -63,8 +71,7 @@ def decide(runtime: ModelRuntime, candidate: Candidate, similar: Sequence[Fact],
     for f in same:
         if f.value == candidate.value:
             return Decision("NOOP", f.id)
-    if is_single_valued_attribute(candidate.attribute):
-        return Decision("UPDATE", same[0].id)
+    # same key, different value: the model decides replace (UPDATE), second value (ADD) or repeat (NOOP)
     lines = [f"Candidate: {candidate.entity} / {candidate.attribute} = {candidate.value} "
              f"({candidate.statement})", "Existing facts:"]
     lines += [f"[{f.id}] {f.entity} / {f.attribute} = {f.value} ({f.statement})" for f in same]
@@ -76,10 +83,10 @@ def decide(runtime: ModelRuntime, candidate: Candidate, similar: Sequence[Fact],
         return Decision("ADD", None)
     action, fid = reply.get("action"), reply.get("fact_id")
     ids = {f.id for f in same}
-    if action in ("UPDATE", "RETIRE", "NOOP") and (isinstance(fid, bool) or not isinstance(fid, int) or fid not in ids):
+    if action in ("UPDATE", "NOOP") and (isinstance(fid, bool) or not isinstance(fid, int) or fid not in ids):
         log.warning("reconcile: %s targets unknown fact %r; coercing to ADD", action, fid)
         return Decision("ADD", None)
-    if action not in ACTIONS or action == "RETIRE":
+    if action not in ACTIONS:
         # a candidate is always a positive statement; it cannot say an existing fact is false
         return Decision("ADD", None)
     return Decision(action, None if action == "ADD" else fid)
@@ -115,6 +122,7 @@ def _creator(conn, turn_ids: Sequence[int]) -> str:
 
 
 def apply_decision(conn, embed: DocEmbedder, candidate: Candidate, decision: Decision) -> ApplyResult:
+    """The RETIRE branch is reachable only via the API: decide() never returns RETIRE."""
     action, target = decision.action, decision.fact_id
     if action in ("UPDATE", "RETIRE"):
         try:

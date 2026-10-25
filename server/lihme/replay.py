@@ -1,23 +1,27 @@
 """Replay the seed sessions as logged turns, consolidate them, and score against the answer key."""
 
 import json
+import re
 from dataclasses import dataclass
 from datetime import datetime
 from functools import partial
 from pathlib import Path
 
-from lihme.canonical import canonicalize_attribute, canonicalize_entity, normalize_fact_value
+from lihme.canonical import canonicalize_attribute, canonicalize_entity, content_words, normalize_fact_value
 from lihme.seed import TURN_GAP, _utc
 from lihme.store.db import connect, transaction
 from lihme.store.turns import append_turn
 
 Triple = tuple[str, str, str]
+JACCARD_MIN = 0.5
+_NUM = re.compile(r"\d+(?:\.\d+)?")
 
 
 @dataclass(frozen=True)
 class ReplayReport:
     matched: int
     expected: int
+    label_agreement: int
     missing: tuple[str, ...]
     extra: tuple[str, ...]
 
@@ -26,7 +30,8 @@ class ReplayReport:
         return self.matched / self.expected if self.expected else 1.0
 
     def format(self) -> str:
-        lines = [f"matched {self.matched}/{self.expected} ({self.score:.0%})"]
+        lines = [f"matched {self.matched}/{self.expected} ({self.score:.0%}), "
+                 f"label agreement {self.label_agreement}/{self.matched}"]
         lines += [f"  missing: {m}" for m in self.missing]
         lines += [f"  extra: {x}" for x in self.extra]
         return "\n".join(lines)
@@ -41,14 +46,41 @@ def _fmt(t: Triple) -> str:
     return "/".join(t)
 
 
+def _similarity(a: str, b: str) -> float:
+    """1.0 when the numbers (dates included) are equal, else content-word Jaccard; 0 for unrelated."""
+    a, b = normalize_fact_value(a, None, ""), normalize_fact_value(b, None, "")
+    na, nb = _NUM.findall(a), _NUM.findall(b)
+    if na and na == nb:
+        return 1.0
+    wa, wb = content_words(a), content_words(b)
+    if not (wa or wb):
+        return float(a == b)
+    return len(wa & wb) / len(wa | wb)
+
+
+def values_match(a: str, b: str) -> bool:
+    return _similarity(a, b) >= JACCARD_MIN
+
+
 def match_facts(key: list[dict], db_rows) -> ReplayReport:
-    """Compare active key facts to active DB facts (rows of entity, attribute, value, value_type)."""
-    expected = {triple(e["entity"], e["attribute"], e["value"], e.get("value_type"))
-                for e in key if e["status"] == "active"}
-    actual = {triple(*r) for r in db_rows}
-    return ReplayReport(len(expected & actual), len(expected),
-                        tuple(sorted(map(_fmt, expected - actual))),
-                        tuple(sorted(map(_fmt, actual - expected))))
+    """Label-agnostic: a key fact matches an active DB fact (rows of entity, attribute, value, value_type)
+    with the same canonical entity and a matching value. Greedy best-first; each fact matches once."""
+    expected = sorted({triple(e["entity"], e["attribute"], e["value"], e.get("value_type"))
+                       for e in key if e["status"] == "active"})
+    actual = sorted({triple(*r) for r in db_rows})
+    pairs = sorted(((_similarity(k[2], d[2]), k[1] == d[1], i, j)
+                    for i, k in enumerate(expected) for j, d in enumerate(actual) if k[0] == d[0]),
+                   key=lambda p: (-p[0], not p[1], p[2], p[3]))
+    used_k: set[int] = set()
+    used_d: set[int] = set()
+    agree = 0
+    for sim, same_label, i, j in pairs:
+        if sim < JACCARD_MIN or i in used_k or j in used_d:
+            continue
+        used_k, used_d, agree = used_k | {i}, used_d | {j}, agree + same_label
+    return ReplayReport(len(used_k), len(expected), agree,
+                        tuple(_fmt(t) for i, t in enumerate(expected) if i not in used_k),
+                        tuple(_fmt(t) for j, t in enumerate(actual) if j not in used_d))
 
 
 def log_sessions(db_path: Path, embed, seed_dir: Path, only: tuple[str, ...] | None = None) -> None:

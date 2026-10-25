@@ -1,28 +1,12 @@
-"""Build the frozen profile block from active facts, in priority order."""
+"""Build the frozen profile block from active facts, most important first (the model's judgement)."""
 
 from collections.abc import Callable
 
-from lihme.canonical import FAMILY_ENTITIES
 from lihme.store.facts import list_facts
 from lihme.store.models import ProfileVersion
 from lihme.store.profile import get_profile, latest_profile, save_profile_version
 
-_IDENTITY = {"name", "nickname", "age", "birthday", "birth_date", "hometown",
-             "city", "location", "language", "languages"}
 _PAGE = 500
-_WORK = {"profession", "company", "university", "school", "degree", "year", "cgpa", "gpa"}
-
-
-def _class(f) -> int:
-    if f.attribute in _IDENTITY:
-        return 0
-    if f.attribute in _WORK:
-        return 1
-    if f.entity in FAMILY_ENTITIES:
-        return 2
-    if f.attribute.startswith("favorite_") or "preference" in f.attribute:
-        return 3
-    return 4
 
 
 def _all_active(conn) -> list:
@@ -37,9 +21,10 @@ def _all_active(conn) -> list:
 
 def build_profile(conn, count_tokens: Callable[[str], int], budget: int) -> ProfileVersion | None:
     facts = _all_active(conn)
-    # two stable sorts: recency desc (None last), then class asc / importance desc
+    # stable sorts, last key first: importance desc, then recency desc (None last), then id
+    facts.sort(key=lambda f: f.id)
     facts.sort(key=lambda f: f.last_recalled_at or "", reverse=True)
-    facts.sort(key=lambda f: (_class(f), -f.importance))
+    facts.sort(key=lambda f: -f.importance)
     lines, ids = [], []
     for f in facts:
         line = f"- {f.statement}"

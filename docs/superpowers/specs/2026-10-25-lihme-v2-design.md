@@ -108,12 +108,12 @@ Triggers: no chat requests for `idle_seconds` (default 120), or a manual "consol
 
 For each session with unconsolidated turns:
 
-1. **Extract.** Send the new turns, plus a short summary of earlier turns, to the consolidation model. Use Ollama-style JSON-schema constrained output (llama.cpp grammar) to produce candidate facts: `{entity, attribute, value, value_type, statement, topic_path, valid_from?, importance, source_turn_ids}`. Relative dates are resolved against the turn's timestamp.
+1. **Extract.** Send the new user turn (no summary of earlier turns) to the consolidation model. Use Ollama-style JSON-schema constrained output (llama.cpp grammar) to produce candidate facts: `{entity, attribute, value, value_type, statement, topic_path, valid_from?, importance, source_turn_ids}`. Relative dates are resolved against the turn's timestamp. (Revised 2026-10-26: no hard-coded vocabularies. The model decides what is important and writes free short `entity`/`attribute` labels, the `value`, a short third-person `statement`, and `importance` 0-1. The input carries one line listing the store's most used active labels (up to 10 entities, 30 attributes) so the model reuses them. Code derives `value_type` from the value (ISO date, pure number, else text) and `topic_path` from the labels (`[attribute]` for the user, `["People", entity]` otherwise). Only general guards drop a candidate: the value must be grounded in its source turn (every number as a whole number; dates exempt) and must not be a placeholder. Every drop is logged as `extract.drop`.)
 2. **Gate (builder's call).** Before extraction, run v1's rule patterns on the *source user turns* (first-person text, which is what they were written for), not on the generated statements. Turns the rules clearly mark as noise (greetings, thanks, pure questions with no personal marker) are skipped. Everything else, including borderline cases, goes to extraction, and the reconcile step's NOOP is the final filter. A fact inside a question ("I'm allergic to peanuts, what can I eat?") is kept because the personal-fact patterns are checked before the question check. The v1 LLM gate call is dropped.
-3. **Reconcile.** For each candidate, consider only active facts with the same entity and attribute. If there are none, the candidate is added without a model call. If one has the same value, it is a `NOOP`. Otherwise ask the model, with constrained output and only those same-key facts listed, to choose `ADD`, `UPDATE <fact_id>` or `NOOP`. (Revised 2026-10-25 after the seed replay: shown the 10 nearest facts of any kind, the 3B model matched candidates to unrelated facts and recovered 0 of 35. Model-chosen `RETIRE` is coerced to `ADD`; retirement happens through single-valued `UPDATE` or the user.) Single-valued attributes (the v1 `SINGLE_VALUED_ATTRIBUTES` list) are forced to UPDATE when the same entity and attribute already have an active value.
+3. **Reconcile.** For each candidate, consider only active facts with the same entity and attribute. If there are none, the candidate is added without a model call. If one has the same value, it is a `NOOP`. Otherwise ask the model, with constrained output and only those same-key facts listed, to choose `ADD`, `UPDATE <fact_id>` or `NOOP`. (Revised 2026-10-25 after the seed replay: shown the 10 nearest facts of any kind, the 3B model matched candidates to unrelated facts and recovered 0 of 35.) (Revised 2026-10-26: no forced single-valued UPDATE and no attribute list. The model decides whether a different value replaces the stored one (`UPDATE`, for example a move) or is a second true value (`ADD`, for example a second hobby). `RETIRE` is not offered to the model; retirement happens through `UPDATE` or the user via the API.)
 4. **Write.** UPDATE and RETIRE never delete. The old fact gets `status=retired` and `valid_to=now`, and the new fact links back via `supersedes`. Every write records `source_turn_ids` and `created_by=consolidator`.
 5. **Topics.** Place each new fact into the topic tree. Reuse an existing topic when the label or embedding is close; otherwise create one. Topic labels are normalised with v1's `canonical.normalize_label`.
-6. **Profile.** If any profile-relevant fact changed, rebuild the profile: pick by importance and attribute class (identity, work/study, family, standing preferences), render to text within the token budget, store a new profile version, and invalidate its KV cache.
+6. **Profile.** If any profile-relevant fact changed, rebuild the profile: order active facts by the model's `importance` (then most recently recalled, then id), render to text within the token budget, store a new profile version, and invalidate its KV cache. (Revised 2026-10-26: hard-coded attribute classes removed; the model's importance decides.)
 
 User edits in the inspector are written with `created_by=user` and are never overridden by the consolidator. A later conflicting candidate becomes a suggestion the user can accept.
 
@@ -191,7 +191,7 @@ It reuses v1's React Flow tree components. Views:
 
 | Keep | Change | Drop |
 |---|---|---|
-| `canonical.py` (aliases, single-valued attributes, label normalisation) | Gate: rules only, run on candidates, and fix the question case | LangGraph agent and tool-calling retrieval |
+| `canonical.py` (aliases, label normalisation) | Gate: rules only, run on candidates, and fix the question case | LangGraph agent and tool-calling retrieval |
 | `synonyms.py` query expansion (feeds the FTS query) | Tree: becomes topics for browsing, no longer the retrieval path | Beam routing and score-propagation weights |
 | React tree components and styling | Pruning: no automatic deletion; only retire and decay recall priority | Multiplicative decay score and automatic pruning |
 | Test infrastructure (isolated DB fixture) | Extraction: constrained JSON instead of json-repair | `json-repair` dependency |
@@ -234,7 +234,7 @@ Durations are rough estimates for one person working evenings.
 ### Phase 3: Consolidation (4–6 days)
 - Idle scheduler that yields to chat.
 - Extract → gate → reconcile → write → topics → profile, as in §5.3.
-- Conflict rules: single-valued attributes, user edits win, retire instead of delete.
+- Conflict rules: the model decides replace vs second value, user edits win, retire instead of delete.
 - Consolidation log.
 
 **Exit:** replaying the seed transcripts into an empty database reproduces at least 80% of the answer-key facts, and scripted multi-session scenarios pass: a new fact is learned; a changed fact updates with history ("moved to Pune" retires the old city); a fact in a question is kept; small talk adds nothing; a user-edited fact is not overwritten.
@@ -291,7 +291,7 @@ Durations are rough estimates for one person working evenings.
 
 | Risk | Mitigation |
 |---|---|
-| 3B extraction quality is too low | Constrained output, rules for single-valued attributes, user review in the inspector; allow the 7B model for consolidation |
+| 3B extraction quality is too low | Constrained output, general grounding guards, user review in the inspector; allow the 7B model for consolidation |
 | CPU too slow for 7B chat | 3B default; KV-cached profile; small recall budget |
 | llama-cpp-python wheels fail on Windows | Fall back to the prebuilt `llama-server` binary over HTTP, which also supports slot save/restore |
 | Client apps send the full history each time, so duplicate turns get logged | Deduplicate turns by session plus content hash |
