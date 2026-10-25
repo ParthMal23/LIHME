@@ -89,9 +89,12 @@ chat client ──HTTP──► API layer (OpenAI /v1/chat/completions, Ollama /
 3. Recall: build a query from the last user message plus the previous turn, run FTS5 (BM25) and vector search over facts and turns, and merge with reciprocal rank fusion. Keep top N facts and top M turns within a token budget (defaults: 8 facts, 3 turns, 600 tokens). Only `active` facts are recalled, plus `retired` facts when the query is about the past.
 4. Assemble the prompt in this fixed order so the cache works:
    1. System block: LIHME instructions plus the frozen profile for this session (cached prefix).
-   2. Recall block: "Things you remember (with dates)".
-   3. The client's own system prompt and conversation.
-5. Run the model. With the llama.cpp runtime, restore the profile's KV state, then process only the rest of the prompt.
+   2. The client's own system prompt and conversation, except its latest user message.
+   3. Recall block: "Things you remember (with dates)", as a system message.
+   4. The latest user message.
+
+   Recall changes on every turn, so it sits as late as possible: everything before it (profile and earlier conversation) is identical between turns, and llama.cpp's prefix reuse skips re-reading it. Only the recall block and the new message are evaluated each turn. (Revised 2026-10-25 from profile, recall, conversation, which forced the whole history to be re-read every turn: about 75 s for a 2,000-token chat at the measured 27 tokens/s.) If a chat template rejects a mid-conversation system message, the recall block is prepended to the latest user message instead.
+5. Run the model. With the llama.cpp runtime, restore the profile's KV state only when the model's current state does not already start with that profile, then process only the rest of the prompt.
 6. Stream the reply back in the client's format.
 7. Append the user turn and reply to `turns`, and enqueue the session for consolidation.
 
