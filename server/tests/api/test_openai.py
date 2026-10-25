@@ -296,3 +296,11 @@ def test_unexpected_pre_token_error_is_500(settings):
     with client_for(settings, Bug()) as c:
         r = c.post("/v1/chat/completions", json=BODY)
     assert r.status_code == 500 and r.json()["error"]["type"] == "server_error"
+
+
+def test_overflowing_max_tokens_is_400(settings):
+    with client_for(settings, FakeRuntime()) as c:
+        r = c.post("/v1/chat/completions", content='{"messages":[{"role":"user","content":"hi"}],'
+                                                   '"max_tokens":1e400}',
+                   headers={"Content-Type": "application/json"})
+    assert r.status_code == 400

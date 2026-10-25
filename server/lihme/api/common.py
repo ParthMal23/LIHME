@@ -41,7 +41,7 @@ def number(body: dict, key: str, cast, ok, default, rule: str, label: str | None
         return default
     try:
         value = cast(body[key])
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         raise ValueError(f"'{label or key}' must be {rule}") from None
     if not ok(value):
         raise ValueError(f"'{label or key}' must be {rule}")

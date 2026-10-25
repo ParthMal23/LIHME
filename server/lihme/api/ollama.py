@@ -40,6 +40,8 @@ def _parse(body: dict, request: Request, messages: list[ChatMessage]) -> ChatReq
         options = {}
     if not isinstance(options, dict):
         raise ValueError("'options' must be an object")
+    if options.get("num_predict") in (-1, -2):  # Ollama's "unlimited" / "fill context": use our default
+        options = {k: v for k, v in options.items() if k != "num_predict"}
     return build_request(
         request, messages, stream=body.get("stream", True) is not False,  # Ollama streams by default
         max_tokens=max_tokens_of(options, "num_predict", "options.num_predict"),

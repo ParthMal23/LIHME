@@ -138,6 +138,30 @@ def test_options_map_to_runtime(settings):
     assert (max_tokens, temperature) == (7, 0.2)
 
 
+@pytest.mark.parametrize("n", [-1, -2])
+def test_num_predict_unlimited_maps_to_default(settings, n):
+    rt = FakeRuntime()
+    with client_for(settings, rt) as c:
+        r = c.post("/api/chat", json={**CHAT, "stream": False, "options": {"num_predict": n}})
+    assert r.status_code == 200
+    _, max_tokens, _ = next(a for name, a in rt.calls if name == "stream_chat")
+    assert max_tokens == settings.max_reply_tokens
+
+
+@pytest.mark.parametrize("n", [0, -3])
+def test_num_predict_zero_and_other_negatives_rejected(settings, n):
+    with client_for(settings, FakeRuntime()) as c:
+        r = c.post("/api/chat", json={**CHAT, "options": {"num_predict": n}})
+    assert r.status_code == 400
+
+
+def test_overflowing_num_predict_is_400(settings):
+    with client_for(settings, FakeRuntime()) as c:
+        r = c.post("/api/chat", content='{"messages":[{"role":"user","content":"hi"}],'
+                                        '"options":{"num_predict":1e400}}')
+    assert r.status_code == 400 and isinstance(r.json()["error"], str)
+
+
 class Failing(FakeRuntime):
     def __init__(self, after_first=False):
         super().__init__()
