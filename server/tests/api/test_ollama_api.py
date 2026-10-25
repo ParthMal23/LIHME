@@ -57,6 +57,15 @@ def test_api_generate_non_stream(seeded_settings):
     assert sent[-1].role == "user" and sent[-1].content == "Where do I live now?"
 
 
+def test_json_body_without_content_type_and_bad_json(settings):
+    with client_for(settings, FakeRuntime(chat_replies=["ok"])) as c:
+        good = c.post("/api/chat", content=json.dumps({**CHAT, "stream": False}),
+                      headers={"Content-Type": "application/x-www-form-urlencoded"})
+        bad = c.post("/api/chat", content="not json")
+    assert good.json()["message"]["content"] == "ok"
+    assert bad.status_code == 400 and isinstance(bad.json()["error"], str)
+
+
 def test_api_generate_stream(settings):
     with client_for(settings, FakeRuntime(chat_replies=["x y"])) as c:
         with c.stream("POST", "/api/generate", json={"prompt": "hi"}) as r:

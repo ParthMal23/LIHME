@@ -5,7 +5,7 @@ from collections.abc import Callable, Iterator
 from datetime import datetime, timezone
 from importlib.metadata import version
 
-from fastapi import APIRouter, Body, Request
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 
 from lihme.api.common import (build_request, convert_messages, max_tokens_of, respond,
@@ -19,6 +19,15 @@ NDJSON = "application/x-ndjson"
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
+
+
+async def _json_body(request: Request):
+    """Ollama clients often omit Content-Type, so parse the raw body ourselves."""
+    try:
+        body = json.loads(await request.body())
+    except ValueError:
+        return None
+    return body if isinstance(body, dict) else None
 
 
 def _error(status: int, message: str) -> JSONResponse:
@@ -68,7 +77,9 @@ def _stream(chunks: Iterator[str], first: str | None, frame: Callable[[str, bool
         yield _line({"error": str(exc) or type(exc).__name__})
 
 
-def _serve(request: Request, body: dict, to_messages, field: str):
+def _serve(request: Request, body: dict | None, to_messages, field: str):
+    if body is None:
+        return _error(400, "request body must be a JSON object")
     try:
         req = _parse(body, request, to_messages(body))
     except ValueError as exc:
@@ -87,12 +98,12 @@ def _serve(request: Request, body: dict, to_messages, field: str):
 
 
 @router.post("/api/chat")
-def chat(request: Request, body: dict = Body(...)):
+def chat(request: Request, body=Depends(_json_body)):
     return _serve(request, body, _chat_messages, "message")
 
 
 @router.post("/api/generate")
-def generate(request: Request, body: dict = Body(...)):
+def generate(request: Request, body=Depends(_json_body)):
     return _serve(request, body, _generate_messages, "response")
 
 
