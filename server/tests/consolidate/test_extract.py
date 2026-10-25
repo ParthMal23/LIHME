@@ -163,3 +163,10 @@ def test_self_name_requires_introduction():
                    _fact(attribute="name", value="Kim Lee", source_turn_index=2),
                    _fact(entity="friend", attribute="name", value="Kim Lee", source_turn_index=2)], turns)
     assert [(c.entity, c.value) for c in out] == [("user", "jo_park"), ("friend", "kim_lee")]
+
+
+def test_visited_place_needs_travel_word():
+    turns = [_t(1, "The evenings in Pune are breezy."), _t(2, "I visited Goa last winter.")]
+    _, out = _run([_fact(attribute="visited_place", value="Pune", source_turn_index=1),
+                   _fact(attribute="visited_place", value="Goa", source_turn_index=2)], turns)
+    assert [c.value for c in out] == ["goa"]

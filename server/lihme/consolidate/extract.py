@@ -60,7 +60,7 @@ Rules:
 - entity: the literal word "user" for the speaker, even when the speaker gives their own name. Facts about another person use ONE relationship word as entity ("mother", "father", "sister", "brother", "friend"), never "user". A relative's name is a fact with that relationship word as entity, attribute "name": the mother Dina Roy gives entity "mother", attribute "name", value "Dina Roy". Their job is attribute "profession", their age is "age".
 - The speaker's own name is a fact: entity "user", attribute "name", value the full name (first and last).
 - city means where the user (or the entity) lives now. Never use city for where a university, company or other institution is located.
-- attribute "name" is ONLY a person's proper name (never a phrase, role or year of study). Facts about a relative, such as their age, use the relationship word as entity, never "user". Never output placeholder values such as "unknown".
+- attribute "name" is ONLY a person's proper name (never a phrase, role or year of study). Facts about a relative, such as their age, use the relationship word as entity, never "user". Never output placeholder values such as "unknown": leave the fact out instead.
 - Weather, small talk and places mentioned in passing are not facts: a place is a fact only when the user lives, studies, works or travelled there by choice. A place the user went to is attribute "visited_place", one fact per place. Use "company" for where the user works or interns, "university" for where they study.
 - Dates in value, such as birth_date, must be YYYY-MM-DD.
 - attribute: lowercase snake_case. Prefer these names: name, age, birth_date, city, hometown, university, degree, year, cgpa, profession, company, project, programming_languages, hobby, allergy, diet, favorite_food, favorite_movie, favorite_music, favorite_sport, routine, travel_mode, visited_place.
@@ -72,6 +72,11 @@ Rules:
 - source_turn_index: the number in brackets of the message that states the fact.
 Keep every field terse: statements under 10 words, no value_type unless needed. Each fact appears once, taken from the one message that states it. Return at most 7 facts, most important first.
 Return an empty facts list when there is nothing to extract.
+
+Example input:
+[1] My dad Omar is 52 and a pilot. I'm 30, and I use Go and Zig, and I'm building a project called Skyboard.
+Example output:
+{"facts":[{"entity":"father","attribute":"name","value":"Omar","statement":"The user's father is Omar.","topic_path":["Family"],"importance":0.5,"source_turn_index":1},{"entity":"father","attribute":"age","value":"52","statement":"Omar is 52.","topic_path":["Family"],"importance":0.4,"source_turn_index":1},{"entity":"father","attribute":"profession","value":"pilot","statement":"Omar is a pilot.","topic_path":["Family"],"importance":0.4,"source_turn_index":1},{"entity":"user","attribute":"age","value":"30","statement":"The user is 30.","topic_path":["Identity"],"importance":0.7,"source_turn_index":1},{"entity":"user","attribute":"programming_languages","value":"Go","statement":"The user uses Go.","topic_path":["Skills"],"importance":0.5,"source_turn_index":1},{"entity":"user","attribute":"programming_languages","value":"Zig","statement":"The user uses Zig.","topic_path":["Skills"],"importance":0.5,"source_turn_index":1},{"entity":"user","attribute":"project","value":"Skyboard","statement":"The user is building Skyboard.","topic_path":["Projects"],"importance":0.5,"source_turn_index":1}]}
 
 Example input:
 [1] Hi, I'm Jane Doe. My brother Sam is 19 and studies law. I'm allergic to shellfish.
@@ -146,6 +151,15 @@ def _grounded_index(item: dict, idx: int, texts: Sequence[str]) -> int:
     raise ValueError("value not grounded in source turn")
 
 
+_TRAVEL = re.compile(r"\b(?:visit|went|go|gone|been|trip|travel|flew|fly|drove|holiday|vacation)", re.I)
+
+
+def _check_travel(item: dict, text: str) -> None:
+    """A visited_place needs a travel word in its source turn (weather and commute chat names places too)."""
+    if canonicalize_attribute(item["attribute"]) == "visited_place" and not _TRAVEL.search(text):
+        raise ValueError("visited_place without a travel word")
+
+
 def _check_self_name(item: dict, text: str) -> None:
     """The speaker's own name must follow a first-person naming phrase in the source turn."""
     if canonicalize_entity(item["entity"]) != "user" or canonicalize_attribute(item["attribute"]) != "name":
@@ -174,6 +188,7 @@ def _parse_item(item: object, turn_ids: Sequence[int], texts: Sequence[str]) -> 
     vtype = item.get("value_type")
     idx = _grounded_index(item, idx, texts)
     _check_self_name(item, texts[idx - 1])
+    _check_travel(item, texts[idx - 1])
     return Candidate(
         entity=canonicalize_entity(item["entity"]),
         attribute=canonicalize_attribute(item["attribute"]),
