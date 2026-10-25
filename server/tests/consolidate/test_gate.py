@@ -5,6 +5,7 @@ import pytest
 
 from lihme.consolidate.gate import is_noise_turn
 
+EXPECTED_NOISE = 2
 SEED = Path(__file__).resolve().parents[3] / "seed" / "aarav"
 
 
@@ -24,7 +25,7 @@ def test_marker_question_kept():
     assert not is_noise_turn("What snacks are safe for my allergy?")
 
 
-@pytest.mark.parametrize("text", ["thanks", "Thank you!", "ok", "Okay.", "hi", "Hello!", "cool", "bye", "lol", "thanks, that helps", "", "   \n "])
+@pytest.mark.parametrize("text", ["thanks", "Thank you!", "ok", "Okay.", "hi", "Hello!", "cool", "bye", "lol", "thanks so much", "ok bye for now", "ok, that’s all", "", "   \n "])
 def test_noise(text):
     assert is_noise_turn(text)
 
@@ -46,6 +47,12 @@ def test_pure_question_is_noise(text):
         "Hi! I'm Aarav, nice to meet you.",
         "thanks, I moved to Pune last week",
         "We have a dog",
+        "ok so I moved to Pune",
+        "ok Priya lives Delhi",
+        "Thanks!!! Pune is great",
+        "I’m allergic to peanuts",
+        "don’t forget the meeting?",
+        "thanks, Priya lives in Delhi",
         "Rust is a good language",
         "Good so far, the commute is long. Anyway, how is your day going?",
     ],
@@ -70,4 +77,5 @@ def test_seed_noise_report():
     print(f"\nnoise: {len(noisy)}/{len(allt)} user turns")
     for s, i, c in noisy:
         print(f"  {s}:{i} {c!r}")
+    assert len(noisy) == EXPECTED_NOISE
     assert any(s == "05" for s, _, _ in noisy), "weather session should contain noise"

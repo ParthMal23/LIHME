@@ -26,9 +26,9 @@ _REMEMBER_INTENT = re.compile(
     _FLAGS,
 )
 
-# First-person words. Apostrophes may be straight or curly.
+# First-person words (apostrophes are normalized to straight before matching).
 _PERSONAL_MARKER = re.compile(
-    r"\b(?:i|i['’](?:m|ve|d|ll)|im|my|me|mine|we|our)\b", _FLAGS
+    r"\b(?:i|i'(?:m|ve|d|ll)|im|my|me|mine|we|our)\b", _FLAGS
 )
 
 _QUESTION_PREFIX = re.compile(
@@ -36,27 +36,35 @@ _QUESTION_PREFIX = re.compile(
     _FLAGS,
 )
 
-# One or more greeting/thanks/ack phrases, then optional punctuation and a tail of <= 3 words.
-_GREETING = re.compile(
+# One or more greeting/thanks/ack phrases; whatever follows is the tail.
+_GREETING_LEAD = re.compile(
     r"^(?:(?:hi|hello|hey|thanks|thank you|thx|ty|ok|okay|cool|great|nice|awesome|bye|goodbye"
     r"|lol|haha|yeah|yep|yes|sure|alright|got it|will do|sounds good|cheers"
-    r"|good (?:morning|afternoon|evening|night))\b[^\w']*)+"
-    r"(?:[\w']+[^\w']*){0,3}$",
+    r"|good (?:morning|afternoon|evening|night))\b[^\w']*)+",
     _FLAGS,
 )
+# A tail of <= 3 words is noise only if every word is filler; else it may carry a fact.
+_FILLER = frozenset(
+    "so much a lot you again for now the help chat all everyone there man bro guys buddy"
+    " very really that that's it this".split()
+)
+_WORD = re.compile(r"[\w']+")
+_QUOTES = str.maketrans({"’": "'", "‘": "'", "ʼ": "'"})
 
 _WS = re.compile(r"\s+")
 _SENTENCE_BREAK = re.compile(r"[.!?]\s+\S")
 
 
 def is_noise_turn(text: str) -> bool:
-    t = _WS.sub(" ", text.strip())
+    t = _WS.sub(" ", text.strip().translate(_QUOTES))
     if not t:
         return True
     if _REMEMBER_INTENT.search(t) or _PERSONAL_MARKER.search(t):
         return False
-    if _GREETING.match(t):
-        return True
+    lead = _GREETING_LEAD.match(t)
+    if lead:
+        tail = _WORD.findall(t[lead.end():].lower())
+        return len(tail) <= 3 and all(w in _FILLER for w in tail)
     if _SENTENCE_BREAK.search(t):  # a statement precedes/follows: not a pure question
         return False
     return t.endswith("?") or bool(_QUESTION_PREFIX.match(t))
