@@ -26,9 +26,12 @@ def build_recall_text(result: RecallResult) -> str | None:
     lines = []
     for rf in result.facts:
         f = rf.fact
-        line = f"- {f.statement} (since {(f.valid_from or f.created_at)[:10]})"
+        statement = " ".join(f.statement.split())
         if f.valid_to:
-            line += f" (no longer true since {f.valid_to[:10]})"
+            frm = f"from {f.valid_from[:10]} " if f.valid_from else ""
+            line = f"- {statement} ({frm}until {f.valid_to[:10]})"
+        else:
+            line = f"- {statement} (since {(f.valid_from or f.created_at)[:10]})"
         lines.append(line)
     for rt in result.turns:
         content = " ".join(rt.turn.content.split("\n"))

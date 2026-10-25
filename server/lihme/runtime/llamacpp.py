@@ -44,6 +44,9 @@ class LlamaCppRuntime:
             verbose=False,
         )
         self._n_ctx = settings.n_ctx
+        # the embedding model is used outside the chat gate; the chat model by background jobs
+        self._embed_lock = threading.Lock()
+        self._chat_lock = threading.Lock()  # stream_chat is serialised by the gate instead
         self.model_id = settings.chat_model_path.name
 
     def stream_chat(
@@ -75,10 +78,11 @@ class LlamaCppRuntime:
     ) -> dict:
         if cancel is not None and cancel.is_set():
             raise Cancelled()
-        res = self._chat.create_chat_completion(
-            messages=_dicts(messages), max_tokens=max_tokens, temperature=0.0,
-            response_format={"type": "json_object", "schema": schema},
-        )
+        with self._chat_lock:
+            res = self._chat.create_chat_completion(
+                messages=_dicts(messages), max_tokens=max_tokens, temperature=0.0,
+                response_format={"type": "json_object", "schema": schema},
+            )
         try:
             obj = json.loads(res["choices"][0]["message"]["content"])
         except json.JSONDecodeError as exc:
@@ -90,7 +94,8 @@ class LlamaCppRuntime:
         self, texts: Sequence[str], kind: Literal["query", "document"]
     ) -> list[list[float]]:
         prefix = f"search_{kind}: "
-        res = self._embed.create_embedding([prefix + t for t in texts])
+        with self._embed_lock:
+            res = self._embed.create_embedding([prefix + t for t in texts])
         return [_normalise(_pool(d["embedding"])) for d in res["data"]]
 
     def count_tokens(self, text: str) -> int:
@@ -112,6 +117,10 @@ class LlamaCppRuntime:
         return llm.tokenize(res.prompt.encode("utf-8"), add_bos=not res.added_special, special=True)
 
     def save_prefix(self, messages: Sequence[ChatMessage], path: Path) -> int:
+        with self._chat_lock:
+            return self._save_prefix(messages, path)
+
+    def _save_prefix(self, messages: Sequence[ChatMessage], path: Path) -> int:
         llm = self._chat
         tokens = self._render_prefix_tokens(messages)
         llm.reset()
@@ -130,6 +139,10 @@ class LlamaCppRuntime:
         return len(tokens)
 
     def load_prefix(self, path: Path) -> int:
+        with self._chat_lock:
+            return self._load_prefix(path)
+
+    def _load_prefix(self, path: Path) -> int:
         import numpy as np
         from llama_cpp.llama import LlamaState
 

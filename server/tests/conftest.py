@@ -27,3 +27,19 @@ def settings(tmp_path) -> Settings:
         embed_model_path=tmp_path / "embed.gguf",
         runtime="fake",
     )
+
+
+@pytest.fixture
+def seeded_settings(settings) -> Settings:
+    """Settings whose database holds the fictional Aarav seed (fake embeddings)."""
+    from functools import partial
+
+    from lihme.runtime.fake import FakeRuntime
+    from lihme.seed import default_seed_dir, load_seed_direct
+    from lihme.store.db import connect, migrate
+
+    conn = connect(settings.db_path)
+    migrate(conn, None)
+    load_seed_direct(conn, partial(FakeRuntime().embed, kind="document"), default_seed_dir())
+    conn.close()
+    return settings

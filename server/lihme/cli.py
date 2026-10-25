@@ -67,6 +67,14 @@ def main(argv: list[str] | None = None) -> int:
             print(f"lihme {args.command}: {e}", file=sys.stderr)
             return 1
         return 0
+    if args.command == "serve":
+        import uvicorn
+
+        from lihme.app import create_app
+
+        settings = load_settings()
+        uvicorn.run(create_app(settings), host=settings.host, port=settings.port)
+        return 0
     if args.command == "seed" and args.direct:
         from functools import partial
 

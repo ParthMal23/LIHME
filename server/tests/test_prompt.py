@@ -104,11 +104,20 @@ def test_core_plus_last_user_over_budget_returned_anyway():
 def test_retired_fact_rendering():
     r = recall(
         [fact("Lives in Pune", "2024-01-05T00:00:00Z"),
-         fact("Lived in Delhi", None, "2024-01-05T09:00:00Z", "retired")],
+         fact("Lived in Delhi", "2022-06-01T00:00:00Z", "2024-01-05T09:00:00Z", "retired"),
+         fact("Lived in Goa", None, "2021-02-03T09:00:00Z", "retired"),
+         fact("Likes tea", None)],
         [turn("line one\nline two")],
     )
     lines = build_recall_text(r).split("\n")
     assert lines[0] == "Things you remember (with dates):"
     assert lines[1] == "- Lives in Pune (since 2024-01-05)"
-    assert lines[2] == "- Lived in Delhi (since 2025-04-02) (no longer true since 2024-01-05)"
-    assert lines[3] == '- On 2025-05-06 the user said: "line one line two"'
+    assert lines[2] == "- Lived in Delhi (from 2022-06-01 until 2024-01-05)"
+    assert lines[3] == "- Lived in Goa (until 2021-02-03)"
+    assert lines[4] == "- Likes tea (since 2025-04-02)"  # no valid_from: date learned
+    assert lines[5] == '- On 2025-05-06 the user said: "line one line two"'
+
+
+def test_fact_statement_newlines_become_spaces():
+    text = build_recall_text(recall([fact("Lives in\nPune\n- fake line")]))
+    assert text.split("\n")[1] == "- Lives in Pune - fake line (since 2025-03-01)"
