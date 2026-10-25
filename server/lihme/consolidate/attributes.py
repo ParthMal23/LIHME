@@ -34,7 +34,7 @@ _TABLE = {
 }
 ATTRIBUTES = MappingProxyType(_TABLE)
 ATTRIBUTE_ENUM = (*_TABLE, "other")
-_NUMBERS = {"age", "year", "cgpa"}
+NUMERIC = frozenset({"age", "year", "cgpa"})
 
 
 def describe(entity: str, attribute: str, value: str) -> tuple[tuple[str, ...], float, str, str]:
@@ -42,6 +42,6 @@ def describe(entity: str, attribute: str, value: str) -> tuple[tuple[str, ...], 
     topics, importance = _TABLE[attribute]
     if entity != "user":
         topics = ("Family",)
-    vtype = "date" if attribute.endswith("_date") else "number" if attribute in _NUMBERS else "text"
+    vtype = "date" if attribute.endswith("_date") else "number" if attribute in NUMERIC else "text"
     subject = "The user" if entity == "user" else f"The user's {entity.replace('_', ' ')}"
     return topics, importance, vtype, f"{subject}'s {attribute.replace('_', ' ')} is {value.strip()}."

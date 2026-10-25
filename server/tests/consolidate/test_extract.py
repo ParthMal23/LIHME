@@ -198,3 +198,9 @@ def test_visited_place_needs_travel_word():
     _, out = _run([_fact(attribute="visited_place", value="Pune", source_turn_index=1),
                    _fact(attribute="visited_place", value="Goa", source_turn_index=2)], turns)
     assert [c.value for c in out] == ["goa"]
+
+
+def test_numeric_value_on_text_attribute_dropped():
+    turns = [_t(1, "It is 41 degrees today and I am 21.")]
+    _, out = _run([_fact(attribute="degree", value="41"), _fact(attribute="age", value="21")], turns)
+    assert [(c.attribute, c.value) for c in out] == [("age", "21")]

@@ -14,7 +14,7 @@ from lihme.canonical import (
     canonicalize_entity,
     normalize_fact_value,
 )
-from lihme.consolidate.attributes import ATTRIBUTE_ENUM, ATTRIBUTES, ENTITIES, describe
+from lihme.consolidate.attributes import ATTRIBUTE_ENUM, ATTRIBUTES, ENTITIES, NUMERIC, describe
 from lihme.consolidate.gate import is_noise_turn
 from lihme.runtime.base import ChatMessage, ModelRuntime
 from lihme.store.models import Turn
@@ -49,7 +49,8 @@ You extract memory facts from a user's chat messages.
 A fact is a stable detail about the user or someone in their life. Skip moods, opinions and anything the assistant said.
 entity is "user" for the speaker. For a relative or friend use the relationship word (mother, father, sister, brother, friend, partner, child).
 attribute is one of the allowed names. Use "other" only when nothing fits.
-value is short and holds ONE thing. Several things become several facts.
+value is the bare thing ("cricket", "train"), never a sentence, and holds ONE thing. Several things become several facts.
+Weather, temperature and mood are never facts.
 A place is a fact only if the user lives, studies, works there, or travelled there by choice.
 A job change ("I left X and joined Y") gives only the new company.
 Dates are ISO (YYYY-MM-DD), worked out from "Today is". Put the date a fact started in valid_from, else null.
@@ -61,12 +62,12 @@ Today is 2026-05-10.
 {"facts":[{"entity":"user","attribute":"age","value":"19","valid_from":null,"source_turn_index":1},{"entity":"user","attribute":"degree","value":"diploma in Marine Biology","valid_from":null,"source_turn_index":1},{"entity":"user","attribute":"university","value":"Lakemont College","valid_from":null,"source_turn_index":1},{"entity":"user","attribute":"year","value":"second year","valid_from":null,"source_turn_index":1},{"entity":"user","attribute":"diet","value":"vegan","valid_from":null,"source_turn_index":1}]}
 
 Today is 2026-05-10.
-[1] My sister Mira is 15. My favorite movie is Harbor Lights. I grew up in Oslo but live in Lyon now.
-{"facts":[{"entity":"sister","attribute":"name","value":"Mira","valid_from":null,"source_turn_index":1},{"entity":"sister","attribute":"age","value":"15","valid_from":null,"source_turn_index":1},{"entity":"user","attribute":"favorite_movie","value":"Harbor Lights","valid_from":null,"source_turn_index":1},{"entity":"user","attribute":"hometown","value":"Oslo","valid_from":null,"source_turn_index":1},{"entity":"user","attribute":"city","value":"Lyon","valid_from":null,"source_turn_index":1}]}
+[1] My sister Mira is 15 and my best friend is Tomas. My favorite movie is Harbor Lights. I play squash on weekends. I grew up in Oslo but live in Lyon now.
+{"facts":[{"entity":"sister","attribute":"name","value":"Mira","valid_from":null,"source_turn_index":1},{"entity":"sister","attribute":"age","value":"15","valid_from":null,"source_turn_index":1},{"entity":"friend","attribute":"name","value":"Tomas","valid_from":null,"source_turn_index":1},{"entity":"user","attribute":"favorite_sport","value":"squash","valid_from":null,"source_turn_index":1},{"entity":"user","attribute":"favorite_movie","value":"Harbor Lights","valid_from":null,"source_turn_index":1},{"entity":"user","attribute":"hometown","value":"Oslo","valid_from":null,"source_turn_index":1},{"entity":"user","attribute":"city","value":"Lyon","valid_from":null,"source_turn_index":1}]}
 
 Today is 2026-05-10.
-[1] I left Orbitex last week and joined Maplewood Systems. I take the bus to work every morning.
-{"facts":[{"entity":"user","attribute":"company","value":"Maplewood Systems","valid_from":"2026-05-03","source_turn_index":1},{"entity":"user","attribute":"routine","value":"takes the bus to work every morning","valid_from":null,"source_turn_index":1}]}
+[1] I left Orbitex last week and joined Maplewood Systems. I code in Ruby and Kotlin, and I take the bus to work every morning.
+{"facts":[{"entity":"user","attribute":"company","value":"Maplewood Systems","valid_from":"2026-05-03","source_turn_index":1},{"entity":"user","attribute":"programming_languages","value":"Ruby","valid_from":null,"source_turn_index":1},{"entity":"user","attribute":"programming_languages","value":"Kotlin","valid_from":null,"source_turn_index":1},{"entity":"user","attribute":"routine","value":"takes the bus to work every morning","valid_from":null,"source_turn_index":1}]}
 
 Today is 2026-05-10.
 [1] Ha, nice weather today, isn't it?
@@ -173,6 +174,8 @@ def _parse_item(item: object, turn_ids: Sequence[int], texts: Sequence[str]) -> 
     if isinstance(idx, bool) or not isinstance(idx, int) or not 1 <= idx <= len(turn_ids):
         raise ValueError("bad source_turn_index")
     idx = _grounded_index(item, idx, texts)
+    if attribute not in NUMERIC and not attribute.endswith("_date") and not re.search(r"[a-z]", item["value"], re.I):
+        raise ValueError("text attribute with a numeric value")
     _check_self_name(item, texts[idx - 1])
     _check_travel(item, texts[idx - 1])
     topics, importance, vtype, statement = describe(entity, attribute, item["value"])
