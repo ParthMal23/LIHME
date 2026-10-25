@@ -1,5 +1,9 @@
+import asyncio
+import gc
 import json
 import os
+import subprocess
+import sys
 import threading
 
 import pytest
@@ -157,8 +161,138 @@ def test_serve_lock_written_and_removed(settings):
     assert not lock.exists()
 
 
+def test_live_serve_lock_refuses_start_and_is_kept(settings):
+    lock = settings.data_dir / "serve.lock"
+    lock.write_text(str(os.getpid()))  # another "instance" that is alive
+    with pytest.raises(RuntimeError, match="another lihme server"):
+        with TestClient(create_app(settings, FakeRuntime())):
+            pass
+    assert lock.read_text() == str(os.getpid())
+
+
+def test_shutdown_keeps_lock_it_does_not_own(settings):
+    lock = settings.data_dir / "serve.lock"
+    with TestClient(create_app(settings, FakeRuntime())):
+        lock.write_text("424242")
+    assert lock.read_text() == "424242"
+
+
 def test_stale_serve_lock_overwritten(settings):
     lock = settings.data_dir / "serve.lock"
-    lock.write_text("999999")
+    proc = subprocess.Popen([sys.executable, "-c", "pass"])
+    proc.wait()
+    lock.write_text(str(proc.pid))  # a pid that has exited
     with TestClient(create_app(settings, FakeRuntime())):
         assert lock.read_text().strip() == str(os.getpid())
+
+
+def asgi_scope(spec):
+    return {"type": "http", "asgi": {"version": "3.0", "spec_version": spec},
+            "http_version": "1.1", "method": "POST", "path": "/v1/chat/completions",
+            "raw_path": b"/v1/chat/completions", "query_string": b"",
+            "headers": [(b"content-type", b"application/json")],
+            "client": ("127.0.0.1", 1), "server": ("127.0.0.1", 2),
+            "scheme": "http", "root_path": "", "state": {}}
+
+
+@pytest.mark.parametrize("mid_stream", [False, True])
+@pytest.mark.parametrize("spec", ["2.3", "2.4"])
+def test_disconnect_releases_gate_without_gc(settings, mid_stream, spec):
+    rt = FakeRuntime(chat_replies=["a b c d e f g h"] * 2, token_delay=0.02)
+    app = create_app(settings, rt)
+    body = json.dumps({"messages": [{"role": "user", "content": "hi"}], "stream": True}).encode()
+    queue = [{"type": "http.request", "body": body, "more_body": False}]
+    bodies = []
+
+    async def receive():
+        if queue:
+            return queue.pop(0)
+        if not mid_stream:
+            return {"type": "http.disconnect"}
+        await asyncio.sleep(3600)
+
+    async def send(message):
+        if message["type"] == "http.response.body":
+            bodies.append(message)
+            if not mid_stream or len(bodies) >= 2:
+                raise OSError("client gone")
+
+    async def drive():
+        try:
+            await app(asgi_scope(spec), receive, send)
+        except BaseException:
+            pass
+
+    gc.disable()
+    try:
+        asyncio.run(drive())
+        assert app.state.lihme.gate._held is False
+        with app.state.lihme.gate.foreground():  # would block forever if still held
+            pass
+    finally:
+        gc.enable()
+
+
+class Counting(FakeRuntime):
+    active = 0
+    peak = 0
+
+    def stream_chat(self, *a, **k):
+        type(self).active += 1
+        type(self).peak = max(type(self).peak, type(self).active)
+        try:
+            yield from super().stream_chat(*a, **k)
+        finally:
+            type(self).active -= 1
+
+
+def test_overlapping_stream_requests_never_overlap_in_model(seeded_settings):
+    rt = Counting(chat_replies=["w1 w2 w3 w4 w5 w6", "x1 x2 x3 x4 x5 x6"], token_delay=0.02)
+    texts = {}
+    with client_for(seeded_settings, rt) as c:
+        def go(name, q):
+            with c.stream("POST", "/v1/chat/completions", json={
+                    "messages": [{"role": "user", "content": q}], "stream": True}) as r:
+                texts[name] = "".join(
+                    json.loads(e)["choices"][0]["delta"].get("content", "")
+                    for e in sse(r) if e != "[DONE]")
+
+        ts = [threading.Thread(target=go, args=(n, q)) for n, q in (("a", "q one"), ("b", "q two"))]
+        [t.start() for t in ts]
+        [t.join(timeout=20) for t in ts]
+    assert Counting.peak == 1
+    assert sorted(texts.values()) == ["w1 w2 w3 w4 w5 w6", "x1 x2 x3 x4 x5 x6"]
+
+
+def test_roles_developer_tool_and_empty_assistant(settings):
+    rt = FakeRuntime()
+    body = {"messages": [
+        {"role": "developer", "content": "be brief"},
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": None, "tool_calls": [{"id": "1"}]},
+        {"role": "tool", "content": "result"},
+        {"role": "user", "content": "again"}]}
+    with client_for(settings, rt) as c:
+        assert c.post("/v1/chat/completions", json=body).status_code == 200
+    sent = next(a for name, a in rt.calls if name == "stream_chat")[0]
+    assert [(m.role, m.content) for m in sent[1:]] == [
+        ("system", "be brief"), ("user", "hi"), ("user", "again")]
+
+
+@pytest.mark.parametrize("extra", [{"max_tokens": 0}, {"max_tokens": -5}, {"max_tokens": "x"},
+                                   {"temperature": 3}, {"temperature": -0.1}])
+def test_bad_numeric_params_are_400(settings, extra):
+    with client_for(settings, FakeRuntime()) as c:
+        r = c.post("/v1/chat/completions", json={**BODY, **extra})
+    assert r.status_code == 400
+
+
+def test_unexpected_pre_token_error_is_500(settings):
+    class Bug(FakeRuntime):
+        def stream_chat(self, *a, **k):
+            raise ValueError("bug")
+            yield ""
+
+    with client_for(settings, Bug()) as c:
+        r = c.post("/v1/chat/completions", json=BODY)
+    assert r.status_code == 500 and r.json()["error"]["type"] == "server_error"

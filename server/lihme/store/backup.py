@@ -29,9 +29,11 @@ def backup(db_path: Path, backups_dir: Path, keep: int) -> Path:
     return target
 
 
-def restore(backup_path: Path, db_path: Path) -> None:
-    """Replace db_path with a validated copy of backup_path (server must be stopped)."""
-    if (db_path.parent / "serve.lock").exists():
+def restore(backup_path: Path, db_path: Path, lock_path: Path | None = None) -> None:
+    """Replace db_path with a validated copy of backup_path (server must be stopped).
+
+    lock_path is the server's serve.lock (data_dir/serve.lock); defaults beside db_path."""
+    if (lock_path or db_path.parent / "serve.lock").exists():
         raise RuntimeError("serve.lock exists: stop the server before restoring")
     try:
         probe = sqlite3.connect(f"file:{backup_path.as_posix()}?mode=ro", uri=True)

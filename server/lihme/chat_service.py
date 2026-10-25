@@ -69,10 +69,10 @@ def handle_chat(state: AppState, req: ChatRequest) -> Iterator[str]:
                     yield token
         finally:  # also runs on GeneratorExit (client disconnect) and on model errors
             reply = "".join(parts)
-            try:
-                if reply:
-                    log_reply(conn, embed_docs, session, reply)
-            finally:
-                state.on_activity()
+            if reply:
+                log_reply(conn, embed_docs, session, reply)
     finally:
-        conn.close()
+        try:
+            conn.close()
+        finally:
+            state.on_activity()  # any request counts as activity, even one that failed early

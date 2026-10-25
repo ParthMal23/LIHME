@@ -33,6 +33,16 @@ def test_restore_refuses_while_serving(conn, embed, tmp_path):
         restore(bk, db)
 
 
+def test_restore_checks_explicit_lock_path(conn, embed, tmp_path):
+    db = tmp_path / "t.db"
+    bk = backup(db, tmp_path / "bk", 10)
+    lock = tmp_path / "elsewhere" / "serve.lock"
+    lock.parent.mkdir()
+    lock.write_text("1")
+    with pytest.raises(RuntimeError, match="serve.lock"):
+        restore(bk, db, lock)
+
+
 def test_restore_rejects_invalid_backup_and_keeps_db(conn, embed, tmp_path):
     fid = add_fact(conn, embed, _fi(), [], "user")
     db = tmp_path / "t.db"
@@ -117,8 +127,8 @@ def test_cli_backup_and_restore(tmp_path, monkeypatch, capsys):
     assert main(["backup"]) == 0
     out = capsys.readouterr().out.strip()
     assert out.endswith(".db")
-    (s.db_path.parent / "serve.lock").write_text("1")
+    (s.data_dir / "serve.lock").write_text("1")
     assert main(["restore", out]) == 1
     assert "serve.lock" in capsys.readouterr().err
-    (s.db_path.parent / "serve.lock").unlink()
+    (s.data_dir / "serve.lock").unlink()
     assert main(["restore", out]) == 0

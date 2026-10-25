@@ -54,6 +54,15 @@ def test_activity_signalled_on_disconnect(settings):
     assert hits == [1]
 
 
+def test_activity_signalled_when_failing_before_the_gate(settings):
+    hits = []
+    st = state_for(settings, FakeRuntime(), lambda: hits.append(1))
+    bad = ChatRequest("t", [M("system", "only system")], True, None, 0.7, None)
+    with pytest.raises(ValueError):
+        next(handle_chat(st, bad))
+    assert hits == [1]
+
+
 def test_model_failure_raises_on_first_pull(settings):
     class Boom(FakeRuntime):
         def stream_chat(self, *a, **k):

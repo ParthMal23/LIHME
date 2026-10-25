@@ -61,7 +61,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.command == "backup":
                 print(backup(settings.db_path, settings.data_dir / "backups", settings.backups_keep))
             else:
-                restore(args.path, settings.db_path)
+                restore(args.path, settings.db_path, settings.data_dir / "serve.lock")
                 print(f"restored {args.path} -> {settings.db_path}")
         except (RuntimeError, ValueError, OSError) as e:
             print(f"lihme {args.command}: {e}", file=sys.stderr)
