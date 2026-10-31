@@ -16,7 +16,7 @@ class Settings:
     embed_model_path: Path
     runtime: Literal["llamacpp", "ollama", "fake"]
     ollama_url: str = "http://localhost:11434"
-    ollama_model: str = "qwen2.5:3b"
+    ollama_model: str = "qwen2.5:7b"
     host: str = "127.0.0.1"
     port: int = 11435
     n_ctx: int = 4096
@@ -57,7 +57,7 @@ def load_settings(
     data_dir = Path(raw.get("data_dir", "~/.lihme")).expanduser()
     raw["data_dir"] = data_dir
     raw.setdefault("db_path", data_dir / "lihme.db")
-    raw.setdefault("chat_model_path", data_dir / "models" / "qwen2.5-3b-instruct-q4_k_m.gguf")
+    raw.setdefault("chat_model_path", data_dir / "models" / "qwen2.5-7b-instruct-q4_k_m-00001-of-00002.gguf")
     raw.setdefault("embed_model_path", data_dir / "models" / "nomic-embed-text-v1.5.Q8_0.gguf")
     raw.setdefault("runtime", "llamacpp")
     for name in _PATH_FIELDS:

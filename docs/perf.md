@@ -17,3 +17,4 @@ Measured 2026-10-31 with `tests/test_llamacpp_warm.py` (slow), Qwen2.5-3B Q4_K_M
 |---|---|---|---|---|---|---|---|
 | 2026-10-25 | llamacpp | qwen2.5-3b-instruct-q4_k_m.gguf | 8 | 1000 | 27.1 | 8.64 | 36.85 |
 | 2026-10-25 | llamacpp | qwen2.5-3b-instruct-q4_k_m.gguf | 4 | 1000 | 23.5 | 6.83 | 42.50 |
+| 2026-10-31 | llamacpp | qwen2.5-7b-instruct-q4_k_m-00001-of-00002.gguf | 8 | 1000 | 13.5 | 3.27 | 74.15 |

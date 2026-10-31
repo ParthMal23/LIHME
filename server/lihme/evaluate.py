@@ -13,7 +13,7 @@ from lihme.store.turns import delete_session
 
 INTRO = (
     "# Question eval\n\n"
-    f"Machine: {MACHINE}. Model: Qwen2.5-3B-Instruct Q4_K_M via llama.cpp, temperature 0. "
+    f"Machine: {MACHINE}. Model: Qwen2.5-7B-Instruct Q4_K_M via llama.cpp, temperature 0. "
     "Method: `lihme eval` loads the fictional Aarav seed straight into a temporary database "
     "and sends each of the 25 questions in `seed/aarav/questions.json` as its own session through "
     "`/v1/chat/completions`. A reply is correct if it contains any `expected_any` string "
