@@ -17,7 +17,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-llamacpp = ["llama-cpp-python>=0.3.2", "huggingface_hub>=0.25"]
+llamacpp = ["llama-cpp-python>=0.3.36,<0.4", "huggingface_hub>=0.25"]
 dev = ["pytest>=8", "pytest-asyncio>=0.23", "pytest-cov>=5", "respx>=0.21"]
 
 [project.scripts]

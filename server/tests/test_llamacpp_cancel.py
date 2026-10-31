@@ -142,3 +142,19 @@ def test_no_restore_without_background():
     llm = _StubLlama()
     list(_rt(llm).stream_chat(MSGS, max_tokens=4, temperature=0.0))
     assert llm.loaded == []
+
+
+def test_restore_failure_resets_and_clears_flags():
+    llm = _StubLlama(chunks=('{"a": "x"}',))
+    resets = []
+    llm.reset = lambda: resets.append(1)
+
+    def broken(_st):
+        raise RuntimeError("Failed to set llama state data")
+
+    llm.load_state = broken
+    rt = _rt(llm)
+    llm.eval([7, 7, 7])
+    rt.complete_json(MSGS, SCHEMA, max_tokens=8)
+    assert list(rt.stream_chat(MSGS, max_tokens=4, temperature=0.0)) == ['{"a": "x"}']
+    assert resets == [1] and rt._fg_state is None and not rt._bg_dirty

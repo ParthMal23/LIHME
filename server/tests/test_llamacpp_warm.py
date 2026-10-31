@@ -5,6 +5,8 @@ import time
 
 import pytest
 
+from lihme.runtime import llamacpp
+
 from lihme.config import load_settings
 from lihme.consolidate.extract import CANDIDATE_SCHEMA, SYSTEM_PROMPT
 from lihme.runtime.base import Cancelled, ChatMessage, JsonOutputError
@@ -27,6 +29,26 @@ def rt():
 
 def _extract_msgs(text):
     return [ChatMessage("system", SYSTEM_PROMPT), ChatMessage("user", f"Today is 2026-10-31.\n[1] {text}")]
+
+
+def test_complete_json_samples_after_one_token_eval(rt, monkeypatch):
+    """Sliced prefill must leave exactly the last prompt token for create_chat_completion."""
+    evals: list[int] = []
+    marks: list[int] = []
+    real_eval, real_prefill = rt._chat.eval, llamacpp._prefill
+    monkeypatch.setattr(rt._chat, "eval", lambda toks: (evals.append(len(toks)), real_eval(toks))[1])
+
+    def prefill(llm, tokens, cancel, *a):
+        real_prefill(llm, tokens, cancel, *a)
+        marks.append(len(evals))
+
+    monkeypatch.setattr(llamacpp, "_prefill", prefill)
+    rt._chat.reset()
+    try:
+        rt.complete_json(_extract_msgs("I play the cello."), CANDIDATE_SCHEMA, max_tokens=16)
+    except JsonOutputError:
+        pass
+    assert marks and evals[marks[0]] == 1, (marks, evals[:6])
 
 
 def test_cancel_during_prefill_is_prompt(rt):

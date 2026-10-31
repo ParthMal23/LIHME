@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import pickle
 import threading
 from collections.abc import Iterator, Sequence
@@ -15,6 +16,7 @@ from lihme.runtime.base import Cancelled, ChatMessage, JsonOutputError, NotSuppo
 def _dicts(messages: Sequence[ChatMessage]) -> list[dict]:
     return [{"role": m.role, "content": m.content} for m in messages]
 
+log = logging.getLogger(__name__)
 
 PREFILL_SLICE = 64  # prompt tokens evaluated between cancel checks (about 2.4 s at 27 tok/s)
 
@@ -148,10 +150,16 @@ class LlamaCppRuntime:
             self._bg_dirty = True
 
     def _enter_foreground(self) -> None:
+        """Restore the warm chat state; on failure, start cold from a clean context."""
         with self._chat_lock:
-            if self._bg_dirty and self._fg_state is not None:
-                self._restore(self._fg_state)
-            self._fg_state, self._bg_dirty = None, False
+            try:
+                if self._bg_dirty and self._fg_state is not None:
+                    self._restore(self._fg_state)
+            except Exception:
+                log.exception("restoring the chat state failed; the next prompt is prefilled cold")
+                self._chat.reset()
+            finally:
+                self._fg_state, self._bg_dirty = None, False
 
     def _snapshot(self) -> dict:
         """The chat context's state without scores (logits are recomputed on the next eval)."""
