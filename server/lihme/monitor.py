@@ -9,6 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from lihme.monitor_page import PAGE
+from lihme.monitor_tree import connect_ro, read_tree
 from lihme.runs import runs_dir
 
 DEFAULT_PORT = 11436
@@ -53,8 +54,7 @@ def summarize(detail_json: str) -> str:
 
 
 def read_db(db_path: str) -> dict:
-    conn = sqlite3.connect(f"{Path(db_path).resolve().as_uri()}?mode=ro", uri=True, timeout=1.0)
-    conn.row_factory = sqlite3.Row
+    conn = connect_ro(db_path)
     try:
         one = lambda sql: conn.execute(sql).fetchone()[0]  # noqa: E731
         facts = [dict(r) for r in conn.execute(
@@ -138,12 +138,21 @@ def build_status(ledger: Path = DEFAULT_LEDGER, now: float | None = None) -> dic
     return out
 
 
+def build_tree() -> dict:
+    manifest = _section(_read_json, runs_dir() / "current.json")
+    if "unavailable" in manifest or not manifest.get("db_path"):
+        return {"unavailable": "no run manifest"}
+    return _section(read_tree, manifest["db_path"])
+
+
 def make_server(port: int = DEFAULT_PORT, ledger: Path = DEFAULT_LEDGER) -> ThreadingHTTPServer:
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             path = self.path.split("?")[0]
             if path == "/status.json":
                 body, ctype = json.dumps(build_status(ledger)).encode(), "application/json"
+            elif path == "/tree.json":
+                body, ctype = json.dumps(build_tree()).encode(), "application/json"
             elif path == "/":
                 body, ctype = PAGE.encode(), "text/html; charset=utf-8"
             else:
