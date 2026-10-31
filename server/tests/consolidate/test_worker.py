@@ -276,3 +276,12 @@ def test_run_passes_context_size_to_extraction(db, settings, monkeypatch):
     monkeypatch.setattr(worker, "extract_candidates", fake_extract)
     run_consolidation(settings.db_path, FakeRuntime(), RuntimeGate(), replace(settings, n_ctx=2048))
     assert seen["n_ctx"] == 2048 and seen["max_turn_tokens"] == settings.extract_max_turn_tokens
+
+
+def test_operational_error_classification():
+    from lihme.consolidate.worker import _transient
+
+    assert _transient(sqlite3.OperationalError("database is locked"))
+    assert _transient(sqlite3.OperationalError("database table is busy"))
+    assert not _transient(sqlite3.OperationalError("Dimension mismatch for inserted vector"))
+    assert not _transient(ValueError("bad"))

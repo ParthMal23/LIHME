@@ -30,8 +30,15 @@ KNOWN_ENTITIES = 10
 _PENDING = "SELECT 1 FROM consolidation_candidates WHERE status='pending'"
 _UNSEEN = ("SELECT 1 FROM sessions s WHERE EXISTS (SELECT 1 FROM turns t WHERE t.session_id = s.id "
            "AND t.id > COALESCE(s.consolidated_through_turn_id, 0))")
-# Retry next idle period instead of skipping: the backend or the DB, not the input, failed.
-TRANSIENT = (RuntimeFailure, sqlite3.OperationalError, ConnectionError)
+
+
+def _transient(e: BaseException) -> bool:
+    """Retry next idle period instead of skipping: the backend or a busy DB failed, not the input.
+    Other OperationalErrors (schema, vec dimension) are deterministic and skip like any poison item."""
+    if isinstance(e, sqlite3.OperationalError):
+        msg = str(e).lower()
+        return "locked" in msg or "busy" in msg
+    return isinstance(e, (RuntimeFailure, ConnectionError))
 _COUNT_KEY = {"ADD": "added", "UPDATE": "updated", "RETIRE": "retired", "NOOP": "noops"}
 
 
@@ -122,9 +129,11 @@ def _process_row(conn, runtime, cancel, counts: Counter, row_id: int, raw: str) 
         decision = decide(runtime, cand, similar, cancel=cancel)
         res = apply_decision(conn, lambda t: runtime.embed(t, "document"), cand, decision)
         counts["suggestions" if res.suggestion_id is not None else _COUNT_KEY[res.action]] += 1
-    except (Cancelled, *TRANSIENT):
+    except Cancelled:
         raise
     except Exception as e:  # poison candidate: record it and move on
+        if _transient(e):
+            raise
         status, detail = "skipped", _err(e)
         counts["skipped"] += 1
         _log(conn, "consolidate.skip", {"candidate_id": row_id, "error": detail})
@@ -163,9 +172,11 @@ def _extract_batch(conn, runtime, cancel, counts: Counter, sid: int, batch: list
     try:
         cands = extract_candidates(runtime, batch, known_labels(conn), cancel=cancel, on_drop=drop,
                                    max_turn_tokens=budget[0], n_ctx=budget[1])
-    except (Cancelled, *TRANSIENT):
+    except Cancelled:
         raise
     except Exception as e:  # poison batch: record it and move past rather than retry forever
+        if _transient(e):
+            raise
         detail = _err(e)
         counts["skipped"] += 1
         _log(conn, "consolidate.skip", {"session_id": sid, "through_turn_id": through, "error": detail})
@@ -193,12 +204,14 @@ def _run_session(conn, runtime, cancel, counts: Counter, sid: int, budget: tuple
 
 def _run_session_guarded(conn, runtime, cancel, counts: Counter, sid: int, budget: tuple[int, int]) -> None:
     """Errors are handled per batch; this catches the rest so one session never stops the run.
-    Cancelled and TRANSIENT errors end the run with the pointer where it is."""
+    Cancelled and transient errors end the run with the pointer where it is."""
     try:
         _run_session(conn, runtime, cancel, counts, sid, budget)
-    except (Cancelled, *TRANSIENT):
+    except Cancelled:
         raise
     except Exception as e:
+        if _transient(e):
+            raise
         log.exception("consolidation of session %s failed", sid)
         _log(conn, "consolidate.session_error", {"session_id": sid, "error": _err(e)})
 
@@ -223,10 +236,15 @@ def run_consolidation(db_path: Path, runtime, gate: RuntimeGate, settings: Setti
                 build_profile(conn, runtime.count_tokens, settings.profile_token_budget)
             except Cancelled:
                 cancelled = True
-            except TRANSIENT as e:  # retried by the next idle run; nothing was skipped
+            except Exception as e:  # transient: retried by the next idle run; nothing was skipped
+                if not _transient(e):
+                    raise
                 error = _err(e)
                 log.warning("consolidation stopped on a transient error: %s", error)
-                _log(conn, "consolidate.transient", {"error": error})
+                try:
+                    _log(conn, "consolidate.transient", {"error": error})
+                except sqlite3.OperationalError:  # the DB may be the thing that is locked
+                    pass
     finally:
         conn.close()
     return RunSummary(cancelled=cancelled, error=error, **counts)
