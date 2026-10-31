@@ -1,4 +1,5 @@
 import re
+import unicodedata
 from datetime import date, datetime
 
 FAMILY_ENTITIES = {
@@ -62,12 +63,17 @@ def content_words(text: str) -> frozenset[str]:
     return frozenset(w for w in _WORD.findall((text or "").lower()) if w not in STOPWORDS)
 
 
+def _keep(ch: str) -> bool:
+    """Letters, digits and combining marks of any script, plus `_`, `+` and `#`."""
+    return ch in "_+#" or unicodedata.category(ch)[0] in "LNM"
+
+
 def normalize_label(label: str) -> str:
-    normalized = label.strip().lower()
-    normalized = normalized.replace("/", "_").replace(" ", "_").replace("-", "_")
-    normalized = re.sub(r"[^a-z0-9_]+", "", normalized)
-    normalized = re.sub(r"_+", "_", normalized).strip("_")
-    return normalized
+    """NFKC + casefold; whitespace, `/` and `-` become `_`; other punctuation is dropped."""
+    normalized = unicodedata.normalize("NFKC", label).casefold().strip()
+    normalized = re.sub(r"[\s/-]+", "_", normalized)
+    normalized = "".join(ch for ch in normalized if _keep(ch))
+    return re.sub(r"_+", "_", normalized).strip("_")
 
 
 def canonicalize_entity(label: str) -> str:

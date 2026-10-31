@@ -189,6 +189,8 @@ def _parse_item(item: object, turn_ids: Sequence[int], texts: Sequence[str]) -> 
     if normalize_label(raw) in _PLACEHOLDERS:
         raise ValueError("placeholder value")
     norm = normalize_fact_value(raw, None, attribute)
+    if not norm:
+        raise ValueError("value has no letters or digits")
     vtype = _value_type(norm)
     if vtype != "date" and not _grounded(raw, texts[idx - 1]):
         raise ValueError("value not grounded in source turn")

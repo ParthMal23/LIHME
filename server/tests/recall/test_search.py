@@ -134,3 +134,15 @@ def test_recall_latency(seeded):
     p50, p95 = statistics.median(times), times[int(len(times) * 0.95) - 1]
     print(f"recall p50={p50:.1f}ms p95={p95:.1f}ms")
     assert p95 < 150
+
+
+@pytest.mark.parametrize("value, statement, query", [
+    ("पुणे", "The user lives in पुणे.", "पुणे"),
+    ("zoë", "The user's sister is called Zoë.", "Zoë"),
+    ("são_paulo", "The user grew up in São Paulo.", "São Paulo"),
+])
+def test_recall_finds_non_ascii_values(tmp_path, value, statement, query):
+    conn = connect(tmp_path / "u.db")
+    migrate(conn, None)
+    add_fact(conn, _doc, FactInput("user", "note", value, "text", statement, 0.5), [], "user")
+    assert _statements(_run(conn, query)) == [statement]

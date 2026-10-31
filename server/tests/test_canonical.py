@@ -197,3 +197,44 @@ def test_content_words_skip_short_and_stopwords():
     from lihme.canonical import content_words
 
     assert content_words("The cat_and the Hat in a box") == {"cat", "hat", "box"}
+
+
+# ---------------------------------------------------------------------------
+# Unicode and symbol-bearing labels (review finding C3)
+# ---------------------------------------------------------------------------
+
+import pytest  # noqa: E402
+
+from lihme.canonical import canonicalize_attribute, canonicalize_entity, canonicalize_value  # noqa: E402
+
+
+@pytest.mark.parametrize("raw, want", [
+    ("Zoë", "zoë"), ("São Paulo", "são_paulo"), ("C++", "c++"), ("C#", "c#"),
+    ("José", "josé"), ("Müller", "müller"), ("Straße", "strasse"),
+    ("ＦＵＬＬ width", "full_width"), ("tab\tsep", "tab_sep"),
+])
+def test_normalize_label_unicode_and_symbols(raw, want):
+    assert normalize_label(raw) == want
+
+
+def test_cpp_and_csharp_differ():
+    assert canonicalize_value("C++") != canonicalize_value("C#")
+
+
+@pytest.mark.parametrize("raw", ["पुणे", "東京", "Москва", "القاهرة"])
+def test_non_latin_scripts_survive(raw):
+    out = canonicalize_value(raw)
+    assert out and out == normalize_label(raw)
+    assert canonicalize_entity(raw) and canonicalize_attribute(raw)
+
+
+def test_devanagari_keeps_vowel_signs():
+    assert normalize_label("पुणे") == "पुणे"
+
+
+@pytest.mark.parametrize("raw, want", [
+    ("the Kestrel Labs", "kestrel_labs"), ("data/science", "data_science"), ("full-time", "full_time"),
+    ("don't", "dont"), ("a.b,c!", "abc"), ("__x__", "x"), ("8.4", "8.4"), ("-3", "-3"),
+])
+def test_ascii_behaviour_unchanged(raw, want):
+    assert canonicalize_value(raw) == want

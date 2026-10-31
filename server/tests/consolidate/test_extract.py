@@ -222,3 +222,23 @@ def test_real_model_session_01():
     ids = {t.id for t in turns if t.role == "user"}
     assert len(out) >= 3
     assert all(set(c.source_turn_ids) <= ids and c.source_turn_ids for c in out)
+
+
+@pytest.mark.parametrize("value, want", [("Zoë", "zoë"), ("São Paulo", "são_paulo"), ("C++", "c++"),
+                                         ("पुणे", "पुणे")])
+def test_unicode_and_symbol_values_kept(value, want):
+    _, out = _run([_fact(attribute="note", value=value)], [_t(1, f"Remember {value} please.")])
+    assert [c.value for c in out] == [want]
+
+
+def test_cpp_and_csharp_are_distinct_candidates():
+    _, out = _run([_fact(attribute="language", value="C++"), _fact(attribute="language", value="C#")],
+                  [_t(1, "I code in C++ and C#.")])
+    assert sorted(c.value for c in out) == ["c#", "c++"]
+
+
+def test_empty_canonical_value_dropped():
+    drops = []
+    _, out = _run([_fact(attribute="mood", value="—")], [_t(1, "I said — and left.")],
+                  on_drop=lambda reason, item: drops.append(reason))
+    assert out == [] and drops == ["value has no letters or digits"]
