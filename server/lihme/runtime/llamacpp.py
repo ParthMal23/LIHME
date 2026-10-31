@@ -16,6 +16,39 @@ def _dicts(messages: Sequence[ChatMessage]) -> list[dict]:
     return [{"role": m.role, "content": m.content} for m in messages]
 
 
+PREFILL_SLICE = 64  # prompt tokens evaluated between cancel checks (about 2.4 s at 27 tok/s)
+
+
+def _check(cancel: threading.Event | None) -> None:
+    if cancel is not None and cancel.is_set():
+        raise Cancelled()
+
+
+def _collect(chunks, cancel: threading.Event | None) -> str:
+    """Join streamed chat-completion deltas, checking cancel before every chunk."""
+    parts: list[str] = []
+    try:
+        for chunk in chunks:
+            _check(cancel)
+            text = chunk["choices"][0]["delta"].get("content")
+            if text:
+                parts = [*parts, text]
+    finally:
+        getattr(chunks, "close", lambda: None)()
+    return "".join(parts)
+
+
+def _prefill(llm, tokens: Sequence[int], cancel: threading.Event | None, slice_: int = PREFILL_SLICE) -> None:
+    """Evaluate all but the last prompt token in slices, checking cancel between them.
+    llama.cpp's own prefill is one blocking eval; after this, create_chat_completion finds the
+    prompt cached and evaluates only the last token."""
+    end = len(tokens) - 1
+    llm.n_tokens = min(llm.longest_token_prefix(llm._input_ids, tokens), max(end, 0))
+    for i in range(llm.n_tokens, end, slice_):
+        _check(cancel)
+        llm.eval(tokens[i:min(i + slice_, end)])
+
+
 def _pool(emb) -> list[float]:
     """Return a 1-D vector; mean-pool if the runtime gave per-token rows."""
     if emb and isinstance(emb[0], (list, tuple)):
@@ -48,6 +81,10 @@ class LlamaCppRuntime:
         self._embed_lock = threading.Lock()
         self._chat_lock = threading.Lock()  # stream_chat is serialised by the gate instead
         self.model_id = settings.chat_model_path.name
+        # Background complete_json overwrites the chat KV state; the foreground state is
+        # snapshotted before the first background call and restored by the next stream_chat.
+        self._fg_state: dict | None = None
+        self._bg_dirty = False
 
     def stream_chat(
         self,
@@ -57,13 +94,13 @@ class LlamaCppRuntime:
         temperature: float,
         cancel: threading.Event | None = None,
     ) -> Iterator[str]:
+        self._enter_foreground()
         stream = self._chat.create_chat_completion(
             messages=_dicts(messages), max_tokens=max_tokens,
             temperature=temperature, stream=True,
         )
         for chunk in stream:
-            if cancel is not None and cancel.is_set():
-                raise Cancelled()
+            _check(cancel)
             text = chunk["choices"][0]["delta"].get("content")
             if text:
                 yield text
@@ -76,15 +113,18 @@ class LlamaCppRuntime:
         max_tokens: int,
         cancel: threading.Event | None = None,
     ) -> dict:
-        if cancel is not None and cancel.is_set():
-            raise Cancelled()
+        _check(cancel)
         with self._chat_lock:
-            res = self._chat.create_chat_completion(
+            self._enter_background()
+            tokens = self._render_tokens(messages, generation_prompt=True)
+            if len(tokens) < self._n_ctx:  # else create_chat_completion raises its own ValueError
+                _prefill(self._chat, tokens, cancel)
+            text = _collect(self._chat.create_chat_completion(
                 messages=_dicts(messages), max_tokens=max_tokens, temperature=0.0,
-                response_format={"type": "json_object", "schema": schema},
-            )
+                response_format={"type": "json_object", "schema": schema}, stream=True,
+            ), cancel)
         try:
-            obj = json.loads(res["choices"][0]["message"]["content"])
+            obj = json.loads(text)
         except json.JSONDecodeError as exc:
             raise JsonOutputError(f"invalid JSON: {exc}") from exc
         _check_schema(obj, schema)
@@ -101,8 +141,33 @@ class LlamaCppRuntime:
     def count_tokens(self, text: str) -> int:
         return len(self._chat.tokenize(text.encode("utf-8"), add_bos=False))
 
-    def _render_prefix_tokens(self, messages: Sequence[ChatMessage]) -> list[int]:
-        """Tokens of the chat-template render of messages, without a generation prompt."""
+    def _enter_background(self) -> None:
+        """Snapshot the warm chat state once, before the first background call after a foreground one."""
+        if not self._bg_dirty:
+            self._fg_state = self._snapshot() if self._chat.n_tokens else None
+            self._bg_dirty = True
+
+    def _enter_foreground(self) -> None:
+        with self._chat_lock:
+            if self._bg_dirty and self._fg_state is not None:
+                self._restore(self._fg_state)
+            self._fg_state, self._bg_dirty = None, False
+
+    def _snapshot(self) -> dict:
+        """The chat context's state without scores (logits are recomputed on the next eval)."""
+        st = self._chat.save_state()
+        return {"input_ids": st.input_ids, "n_tokens": st.n_tokens, "llama_state": st.llama_state,
+                "llama_state_size": st.llama_state_size, "seed": st.seed}
+
+    def _restore(self, state: dict) -> None:
+        from llama_cpp.llama import LlamaState
+
+        llm = self._chat
+        # load_state copies scores into llm.scores[:n]; pass that view back rather than allocating
+        llm.load_state(LlamaState(scores=llm.scores[: state["n_tokens"]], **state))
+
+    def _render_tokens(self, messages: Sequence[ChatMessage], generation_prompt: bool = False) -> list[int]:
+        """Tokens of the chat-template render of messages, as create_chat_completion builds them."""
         from llama_cpp import llama_chat_format
 
         llm = self._chat
@@ -111,7 +176,7 @@ class LlamaCppRuntime:
             template=llm.metadata["tokenizer.chat_template"],
             eos_token=tok(llm.token_eos()),
             bos_token=tok(llm.token_bos()),
-            add_generation_prompt=False,
+            add_generation_prompt=generation_prompt,
         )
         res = fmt(messages=_dicts(messages))
         return llm.tokenize(res.prompt.encode("utf-8"), add_bos=not res.added_special, special=True)
@@ -122,17 +187,12 @@ class LlamaCppRuntime:
 
     def _save_prefix(self, messages: Sequence[ChatMessage], path: Path) -> int:
         llm = self._chat
-        tokens = self._render_prefix_tokens(messages)
+        tokens = self._render_tokens(messages)
         llm.reset()
         llm.eval(tokens)
-        st = llm.save_state()
+        self._fg_state, self._bg_dirty = None, False  # the state was replaced on purpose
         meta = {"model_id": self.model_id, "n_ctx": self._n_ctx, "n": len(tokens)}
-        # Scores (logits) are dropped: they are recomputed on the next eval.
-        payload = {
-            "meta": meta, "input_ids": st.input_ids, "n_tokens": st.n_tokens,
-            "llama_state": st.llama_state, "llama_state_size": st.llama_state_size,
-            "seed": st.seed,
-        }
+        payload = {"meta": meta, **self._snapshot()}
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("wb") as fh:
             pickle.dump(payload, fh)
@@ -143,9 +203,6 @@ class LlamaCppRuntime:
             return self._load_prefix(path)
 
     def _load_prefix(self, path: Path) -> int:
-        import numpy as np
-        from llama_cpp.llama import LlamaState
-
         with path.open("rb") as fh:
             p = pickle.load(fh)  # trusted: written by save_prefix in our data dir
         meta = p["meta"]
@@ -154,10 +211,6 @@ class LlamaCppRuntime:
                 f"prefix state built for {meta['model_id']} n_ctx={meta['n_ctx']}, "
                 f"runtime is {self.model_id} n_ctx={self._n_ctx}"
             )
-        llm = self._chat
-        scores = np.zeros((p["n_tokens"], llm._n_vocab), dtype=np.single)
-        llm.load_state(LlamaState(
-            input_ids=p["input_ids"], scores=scores, n_tokens=p["n_tokens"],
-            llama_state=p["llama_state"], llama_state_size=p["llama_state_size"], seed=p["seed"],
-        ))
+        self._restore({k: v for k, v in p.items() if k != "meta"})
+        self._fg_state, self._bg_dirty = None, False  # the state was replaced on purpose
         return meta["n"]

@@ -43,18 +43,35 @@ def test_stream_chat_cancel(settings):
 @respx.mock
 def test_complete_json_ok_and_sends_schema(settings):
     route = respx.post(f"{URL}/api/chat").mock(
-        return_value=httpx.Response(200, json={"message": {"content": '{"a": "x"}'}})
+        return_value=httpx.Response(200, text=_ndjson(['{"a": ', '"x"}']))
     )
     assert _rt(settings).complete_json(MSGS, SCHEMA, max_tokens=8) == {"a": "x"}
     body = json.loads(route.calls[0].request.content)
-    assert body["format"] == SCHEMA and body["stream"] is False
+    assert body["format"] == SCHEMA and body["stream"] is True
+
+
+@respx.mock
+def test_complete_json_cancel_mid_stream(settings):
+    respx.post(f"{URL}/api/chat").mock(return_value=httpx.Response(200, text=_ndjson(["{", '"a": "x"}'])))
+    ev = threading.Event()
+    rt = _rt(settings)
+    real = rt._stream
+
+    def stream_then_cancel(body, cancel):
+        for part in real(body, cancel):
+            ev.set()
+            yield part
+
+    rt._stream = stream_then_cancel
+    with pytest.raises(Cancelled):
+        rt.complete_json(MSGS, SCHEMA, max_tokens=8, cancel=ev)
 
 
 @respx.mock
 @pytest.mark.parametrize("content", ["nope", '{"b": 1}'])
 def test_complete_json_bad_output_raises(settings, content):
     respx.post(f"{URL}/api/chat").mock(
-        return_value=httpx.Response(200, json={"message": {"content": content}})
+        return_value=httpx.Response(200, text=_ndjson([content]))
     )
     with pytest.raises(JsonOutputError):
         _rt(settings).complete_json(MSGS, SCHEMA, max_tokens=8)

@@ -46,6 +46,10 @@ class OllamaRuntime:
         cancel: threading.Event | None = None,
     ) -> Iterator[str]:
         body = self._body(messages, max_tokens=max_tokens, temperature=temperature, stream=True)
+        return self._stream(body, cancel)
+
+    def _stream(self, body: dict, cancel: threading.Event | None) -> Iterator[str]:
+        """Yield content deltas of a streamed /api/chat; closing the response stops generation."""
         try:
             with self._client.stream("POST", f"{self._url}/api/chat", json=body) as resp:
                 resp.raise_for_status()
@@ -77,12 +81,10 @@ class OllamaRuntime:
         if cancel is not None and cancel.is_set():
             raise Cancelled()
         body = self._body(messages, max_tokens=max_tokens, temperature=0.0,
-                          stream=False, format=schema)
+                          stream=True, format=schema)
         try:
-            resp = self._client.post(f"{self._url}/api/chat", json=body)
-            resp.raise_for_status()
-            obj = json.loads(resp.json()["message"]["content"])
-        except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+            obj = json.loads("".join(self._stream(body, cancel)))
+        except (RuntimeFailure, ValueError) as exc:
             raise JsonOutputError(f"ollama JSON completion failed: {exc}") from exc
         _check_schema(obj, schema)
         return obj
