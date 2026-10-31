@@ -6,7 +6,13 @@ from pathlib import Path
 import pytest
 
 from lihme.config import load_settings
-from lihme.consolidate.extract import CANDIDATE_SCHEMA, Candidate, KnownLabels, extract_candidates
+from lihme.consolidate.extract import (
+    CANDIDATE_SCHEMA,
+    MAX_TURN_CHUNKS,
+    Candidate,
+    KnownLabels,
+    extract_candidates,
+)
 from lihme.runtime.base import JsonOutputError
 from lihme.runtime.fake import FakeRuntime
 from lihme.store.models import Turn
@@ -242,3 +248,37 @@ def test_empty_canonical_value_dropped():
     _, out = _run([_fact(attribute="mood", value="—")], [_t(1, "I said — and left.")],
                   on_drop=lambda reason, item: drops.append(reason))
     assert out == [] and drops == ["value has no letters or digits"]
+
+
+def _paras(n, words=8):
+    return "\n\n".join(f"para{i} " + " ".join(["chess"] * words) for i in range(n))
+
+
+def test_short_turn_single_call():
+    rt, _ = _run([], [_t(1, _paras(3))])
+    assert len([c for c in rt.calls if c[0] == "complete_json"]) == 1
+
+
+def test_long_turn_chunked_on_paragraphs():
+    rt = FakeRuntime(json_replies=[{"facts": []}, {"facts": [_fact(attribute="game", value="chess")]}])
+    out = extract_candidates(rt, [_t(7, _paras(4))], KnownLabels(), cancel=None, max_turn_tokens=20)
+    msgs = [c[1][0][1].content for c in rt.calls if c[0] == "complete_json"]
+    assert len(msgs) == 2
+    assert "para0" in msgs[0] and "para1" in msgs[0] and "para2" not in msgs[0]
+    assert "para2" in msgs[1] and "para3" in msgs[1]
+    assert [(c.value, c.source_turn_ids) for c in out] == [("chess", (7,))]
+
+
+def test_over_long_paragraph_cut_by_words():
+    rt = FakeRuntime()
+    extract_candidates(rt, [_t(1, " ".join(["chess"] * 50))], KnownLabels(), cancel=None, max_turn_tokens=20)
+    msgs = [c[1][0][1].content for c in rt.calls if c[0] == "complete_json"]
+    assert len(msgs) == 3 and all(m.count("chess") <= 20 for m in msgs)
+
+
+def test_chunks_capped_and_truncation_reported():
+    rt, drops = FakeRuntime(), []
+    extract_candidates(rt, [_t(1, _paras(10))], KnownLabels(), cancel=None, max_turn_tokens=9,
+                       on_drop=lambda reason, item: drops.append((reason, item)))
+    assert len([c for c in rt.calls if c[0] == "complete_json"]) == MAX_TURN_CHUNKS
+    assert drops == [("turn truncated", {"turn_id": 1, "chunks": 10, "kept": MAX_TURN_CHUNKS})]

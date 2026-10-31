@@ -1,6 +1,7 @@
 import json
 import threading
 import time
+from dataclasses import replace
 
 import pytest
 
@@ -160,3 +161,78 @@ def test_dropped_candidate_logged(db, settings):
     run_consolidation(settings.db_path, rt, RuntimeGate(), settings)
     rows = [json.loads(r[0]) for r in db.execute("SELECT detail_json FROM activity_log WHERE kind='extract.drop'")]
     assert [r["reason"] for r in rows] == ["placeholder value", "value not grounded in source turn"]
+
+
+class _RaiseOnCall(FakeRuntime):
+    """complete_json raises `exc` on the listed call numbers (1-based), else behaves as FakeRuntime."""
+
+    def __init__(self, exc, on_calls, *a, **k):
+        super().__init__(*a, **k)
+        self.exc, self.on_calls = exc, on_calls
+
+    def complete_json(self, messages, schema, *, max_tokens, cancel=None):
+        out = super().complete_json(messages, schema, max_tokens=max_tokens, cancel=cancel)
+        if _calls(self) in self.on_calls:
+            raise self.exc
+        return out
+
+
+def _pointer(db, sid):
+    return db.execute("SELECT consolidated_through_turn_id FROM sessions WHERE id=?", (sid,)).fetchone()[0]
+
+
+def test_extract_value_error_skipped_next_session_runs(db, settings):
+    _turns(db, 1)
+    db.execute("INSERT INTO sessions(key, client) VALUES ('s2', 'test')")
+    emb = lambda t: FakeRuntime().embed(t, "document")  # noqa: E731
+    t2 = append_turn(db, emb, 2, "user", "I really enjoy playing chess on weekends")
+    rt = _RaiseOnCall(ValueError("Requested tokens exceed context window"), {1},
+                      json_replies=[{}, _extract(_fact("hobby", "chess"))])
+    s = run_consolidation(settings.db_path, rt, RuntimeGate(), settings)
+    assert (s.sessions, s.skipped, s.added, s.cancelled) == (2, 1, 1, False)
+    assert _pointer(db, 1) == 1 and _pointer(db, 2) == t2
+    log = [json.loads(r[0]) for r in db.execute("SELECT detail_json FROM activity_log WHERE kind='consolidate.skip'")]
+    assert log[0]["error"].startswith("ValueError: Requested tokens")
+
+
+def test_candidate_runtime_error_skipped(db, settings):
+    _turns(db, 1)
+    rt = _RaiseOnCall(RuntimeError("backend died"), {2},
+                      json_replies=[_extract(_fact("hobby", "chess"), _fact("hobby", "go"))])
+    s = run_consolidation(settings.db_path, rt, RuntimeGate(), settings)
+    assert (s.skipped, s.added) == (1, 1) and _pointer(db, 1) == 1
+    st = db.execute("SELECT status, detail FROM consolidation_candidates ORDER BY id").fetchall()
+    assert st[0][0] == "done" and tuple(st[1]) == ("skipped", "RuntimeError: backend died")
+
+
+def test_cancel_during_extract_still_propagates(db, settings):
+    _turns(db, 1)
+    s = run_consolidation(settings.db_path, _RaiseOnCall(Cancelled(), {1}), RuntimeGate(), settings)
+    assert s.cancelled and _pointer(db, 1) is None
+
+
+def test_session_level_error_does_not_stop_run(db, settings, monkeypatch):
+    _turns(db, 1)
+    db.execute("INSERT INTO sessions(key, client) VALUES ('s2', 'test')")
+    emb = lambda t: FakeRuntime().embed(t, "document")  # noqa: E731
+    t2 = append_turn(db, emb, 2, "user", "I really enjoy playing chess on weekends")
+    real = worker._run_session
+
+    def boom(conn, runtime, cancel, counts, sid, *a):
+        if sid == 1:
+            raise RuntimeError("disk on fire")
+        return real(conn, runtime, cancel, counts, sid, *a)
+
+    monkeypatch.setattr(worker, "_run_session", boom)
+    s = run_consolidation(settings.db_path, FakeRuntime(), RuntimeGate(), settings)
+    assert not s.cancelled and _pointer(db, 2) == t2
+    rows = db.execute("SELECT detail_json FROM activity_log WHERE kind='consolidate.session_error'").fetchall()
+    assert json.loads(rows[0][0]) == {"session_id": 1, "error": "RuntimeError: disk on fire"}
+
+
+def test_long_turn_chunked_by_setting(db, settings):
+    emb = lambda t: FakeRuntime().embed(t, "document")  # noqa: E731
+    append_turn(db, emb, 1, "user", "\n\n".join(f"paragraph {i} " + "word " * 8 for i in range(3)))
+    rt = FakeRuntime()
+    run_consolidation(settings.db_path, rt, RuntimeGate(), replace(settings, extract_max_turn_tokens=12))
+    assert _calls(rt) == 3

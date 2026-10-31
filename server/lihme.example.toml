@@ -13,6 +13,7 @@ recall_max_facts = 8
 recall_max_turns = 3
 recall_token_budget = 600
 profile_token_budget = 500
+extract_max_turn_tokens = 1500  # a longer user turn is extracted in paragraph chunks
 backups_keep = 10
 kv_cache_keep = 3
 redact_sources_on_delete = true

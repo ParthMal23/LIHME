@@ -12,7 +12,7 @@ from lihme.config import Settings
 from lihme.consolidate.extract import Candidate, KnownLabels, extract_candidates
 from lihme.consolidate.profile_build import build_profile
 from lihme.consolidate.reconcile import apply_decision, decide
-from lihme.runtime.base import Cancelled, JsonOutputError
+from lihme.runtime.base import Cancelled
 from lihme.runtime.gate import RuntimeGate
 from lihme.store.backup import backup
 from lihme.store.db import connect, transaction
@@ -118,8 +118,10 @@ def _process_row(conn, runtime, cancel, counts: Counter, row_id: int, raw: str) 
         decision = decide(runtime, cand, similar, cancel=cancel)
         res = apply_decision(conn, lambda t: runtime.embed(t, "document"), cand, decision)
         counts["suggestions" if res.suggestion_id is not None else _COUNT_KEY[res.action]] += 1
-    except (JsonOutputError, ValueError, KeyError, TypeError) as e:
-        status, detail = "skipped", f"{type(e).__name__}: {e}"
+    except Cancelled:
+        raise
+    except Exception as e:  # poison candidate: record it and move on
+        status, detail = "skipped", _err(e)
         counts["skipped"] += 1
         _log(conn, "consolidate.skip", {"candidate_id": row_id, "error": detail})
     with transaction(conn):
@@ -145,14 +147,22 @@ def known_labels(conn) -> KnownLabels:
     return KnownLabels(_top_labels(conn, "entity", KNOWN_ENTITIES), _top_labels(conn, "attribute", KNOWN_ATTRIBUTES))
 
 
-def _extract_batch(conn, runtime, cancel, counts: Counter, sid: int, batch: list[Turn]) -> None:
+def _err(e: Exception) -> str:
+    return f"{type(e).__name__}: {e}"
+
+
+def _extract_batch(conn, runtime, cancel, counts: Counter, sid: int, batch: list[Turn],
+                   max_turn_tokens: int) -> None:
     through = batch[-1].id
     drop = lambda reason, item: _log(conn, "extract.drop", {  # noqa: E731
         "session_id": sid, "through_turn_id": through, "reason": reason, "item": item})
     try:
-        cands = extract_candidates(runtime, batch, known_labels(conn), cancel=cancel, on_drop=drop)
-    except JsonOutputError as e:  # poison batch: record it and move past rather than retry forever
-        detail = f"{type(e).__name__}: {e}"
+        cands = extract_candidates(runtime, batch, known_labels(conn), cancel=cancel, on_drop=drop,
+                                   max_turn_tokens=max_turn_tokens)
+    except Cancelled:
+        raise
+    except Exception as e:  # poison batch: record it and move past rather than retry forever
+        detail = _err(e)
         counts["skipped"] += 1
         _log(conn, "consolidate.skip", {"session_id": sid, "through_turn_id": through, "error": detail})
         with transaction(conn):
@@ -169,12 +179,23 @@ def _extract_batch(conn, runtime, cancel, counts: Counter, sid: int, batch: list
     _process_pending(conn, runtime, cancel, counts, sid)
 
 
-def _run_session(conn, runtime, cancel, counts: Counter, sid: int) -> None:
+def _run_session(conn, runtime, cancel, counts: Counter, sid: int, max_turn_tokens: int) -> None:
     _process_pending(conn, runtime, cancel, counts, sid)  # resume first; never re-extract
     for batch in _batches(turns_after(conn, sid, _pointer(conn, sid))):
         if cancel.is_set():
             raise Cancelled()
-        _extract_batch(conn, runtime, cancel, counts, sid, batch)
+        _extract_batch(conn, runtime, cancel, counts, sid, batch, max_turn_tokens)
+
+
+def _run_session_guarded(conn, runtime, cancel, counts: Counter, sid: int, max_turn_tokens: int) -> None:
+    """Errors are handled per batch; this catches the rest so one session never stops the run."""
+    try:
+        _run_session(conn, runtime, cancel, counts, sid, max_turn_tokens)
+    except Cancelled:
+        raise
+    except Exception as e:
+        log.exception("consolidation of session %s failed", sid)
+        _log(conn, "consolidate.session_error", {"session_id": sid, "error": _err(e)})
 
 
 def run_consolidation(db_path: Path, runtime, gate: RuntimeGate, settings: Settings) -> RunSummary:
@@ -192,7 +213,8 @@ def run_consolidation(db_path: Path, runtime, gate: RuntimeGate, settings: Setti
                 for (sid,) in conn.execute("SELECT id FROM sessions ORDER BY id").fetchall():
                     if _session_has_work(conn, sid):
                         counts["sessions"] += 1
-                        _run_session(conn, runtime, cancel, counts, sid)
+                        _run_session_guarded(conn, runtime, cancel, counts, sid,
+                                             settings.extract_max_turn_tokens)
                 build_profile(conn, runtime.count_tokens, settings.profile_token_budget)
             except Cancelled:
                 cancelled = True

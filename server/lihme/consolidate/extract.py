@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import logging
+import math
 import re
 import threading
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 
 from lihme.canonical import (
@@ -23,6 +24,8 @@ from lihme.store.models import Turn
 log = logging.getLogger(__name__)
 
 MAX_TOKENS = 768
+MAX_TURN_TOKENS = 1500  # default per-call budget for one user turn
+MAX_TURN_CHUNKS = 4  # a longer turn is truncated after this many chunks
 
 CANDIDATE_SCHEMA: dict = {
     "type": "object",
@@ -221,21 +224,44 @@ def _dedupe(cands: Sequence[Candidate]) -> list[Candidate]:
     return list(merged.values())
 
 
-def extract_candidates(
-    runtime: ModelRuntime,
-    turns: Sequence[Turn],
-    known_labels: KnownLabels = KnownLabels(),
-    *,
-    cancel: threading.Event | None = None,
-    on_drop: Callable[[str, object], None] | None = None,
-) -> list[Candidate]:
-    """`on_drop(reason, item)` is called for every candidate the guards reject."""
-    sent = [t for t in turns if _sendable(t)]
-    if not sent:
-        return []
-    today = _iso_date(turns[-1].created_at) or date.today().isoformat()
-    lines = [f"Today is {today}.", known_labels.line()]
-    lines.extend(f"[{i}] {t.content.strip()}" for i, t in enumerate(sent, 1))
+def _cut_words(para: str, n_tokens: int, budget: int) -> list[str]:
+    # ponytail: even word split approximates the budget; a token-exact cut is not worth it here
+    words = para.split()
+    step = max(1, math.ceil(len(words) / math.ceil(n_tokens / budget)))
+    return [" ".join(words[i:i + step]) for i in range(0, len(words), step)]
+
+
+def split_turn(text: str, count_tokens: Callable[[str], int], budget: int) -> list[str]:
+    """Pack paragraphs into chunks of at most ~budget tokens; an over-long paragraph is cut by words."""
+    pieces: list[str] = []
+    for para in re.split(r"\n\s*\n", text.strip()):
+        n = count_tokens(para)
+        pieces = [*pieces, *(_cut_words(para, n, budget) if n > budget else [para])]
+    chunks: list[str] = []
+    for piece in pieces:
+        merged = f"{chunks[-1]}\n\n{piece}" if chunks else ""
+        chunks = [*chunks[:-1], merged] if merged and count_tokens(merged) <= budget else [*chunks, piece]
+    return chunks
+
+
+def _views(sent: Sequence[Turn], count_tokens, budget: int, on_drop) -> list[list[Turn]]:
+    """One call for the batch, or, when a turn is over budget, one call per chunk of each turn."""
+    if all(count_tokens(t.content) <= budget for t in sent):
+        return [list(sent)]
+    views: list[list[Turn]] = []
+    for t in sent:
+        chunks = split_turn(t.content, count_tokens, budget)
+        if len(chunks) > MAX_TURN_CHUNKS:
+            item = {"turn_id": t.id, "chunks": len(chunks), "kept": MAX_TURN_CHUNKS}
+            log.warning("extract: turn truncated %r", item)
+            if on_drop is not None:
+                on_drop("turn truncated", item)
+        views = [*views, *([replace(t, content=c)] for c in chunks[:MAX_TURN_CHUNKS])]
+    return views
+
+
+def _extract_once(runtime, sent: Sequence[Turn], header: list[str], cancel, on_drop) -> list[Candidate]:
+    lines = [*header, *(f"[{i}] {t.content.strip()}" for i, t in enumerate(sent, 1))]
     reply = runtime.complete_json(
         [ChatMessage("system", SYSTEM_PROMPT), ChatMessage("user", "\n".join(lines))],
         CANDIDATE_SCHEMA,
@@ -255,4 +281,24 @@ def extract_candidates(
             log.warning("extract: dropped invalid item (%s): %r", exc, item)
             if on_drop is not None:
                 on_drop(str(exc), item)
-    return _dedupe(out)
+    return out
+
+
+def extract_candidates(
+    runtime: ModelRuntime,
+    turns: Sequence[Turn],
+    known_labels: KnownLabels = KnownLabels(),
+    *,
+    cancel: threading.Event | None = None,
+    on_drop: Callable[[str, object], None] | None = None,
+    max_turn_tokens: int = MAX_TURN_TOKENS,
+) -> list[Candidate]:
+    """`on_drop(reason, item)` is called for every candidate the guards reject and for a truncated turn.
+    A turn over `max_turn_tokens` is extracted chunk by chunk so the prompt fits the context."""
+    sent = [t for t in turns if _sendable(t)]
+    if not sent:
+        return []
+    today = _iso_date(turns[-1].created_at) or date.today().isoformat()
+    header = [f"Today is {today}.", known_labels.line()]
+    views = _views(sent, runtime.count_tokens, max_turn_tokens, on_drop)
+    return _dedupe([c for view in views for c in _extract_once(runtime, view, header, cancel, on_drop)])

@@ -27,6 +27,7 @@ class Settings:
     recall_max_turns: int = 3
     recall_token_budget: int = 600
     profile_token_budget: int = 500
+    extract_max_turn_tokens: int = 1500
     backups_keep: int = 10
     kv_cache_keep: int = 3
     redact_sources_on_delete: bool = True
