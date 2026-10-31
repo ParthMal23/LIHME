@@ -96,3 +96,13 @@ Extra after attempt 8: mother/name/mom, sister/year/class_12, company/brightline
 
 Diagnosis: the enum schema removed label drift (no `education/btech`, no `playing_cricket` attribute) and the model now emits the previously silent facts (age, diet, hometown, year, travel_mode, favorites). The remaining gap is value phrasing and attribute choice (the key wants "toy language compiler" and "software intern"; the model writes "compiler for a toy language" and puts roles under degree/programming_languages), weather leaking into routine, and the 3B model writing literal "null" values when it has nothing to say. The 2-attempt cap for this task is used. Next options: a value-synonym canonicalizer for the matcher-side fields (project, routine, hobby), a per-attribute extraction pass, or a larger model.
 
+
+## 2026-10-31: attempt 9: general extraction (design G), label-agnostic matcher
+
+No hard-coded vocabularies: free entity/attribute labels with a per-store "Labels already used" line, model-decided importance and UPDATE/ADD, general guards only (grounding, exact numbers, no placeholders). Not comparable with attempts 1-8, which used an exact-label matcher and a vocabulary that matched the answer key.
+
+- Replay: 12/35 (34%), label agreement 6/12. Run time 44m22s for the full slow suite.
+- Scenarios: moved_city PASS, fact_in_question PASS, small_talk PASS, user_edit PASS, replay_80 FAIL.
+- Drops: 30 ungrounded values, 12 placeholders. The ungrounded ones are mostly generic inventions ("John Doe", "New York", "Jane", "Tech Innovations Inc.", "3.5"): the guard is doing its job, but each one is a turn where the model produced no real fact.
+- Missing: every family fact (father, mother, sister, friend names and jobs), birth date, diet, hometown, university, year, the three programming languages, both projects, both trips, routine, favourites.
+- Wrong: sister/name/kabir (a friend filed as the sister), user/birthdate/2001-03-10 (invented).
