@@ -238,3 +238,10 @@ def test_devanagari_keeps_vowel_signs():
 ])
 def test_ascii_behaviour_unchanged(raw, want):
     assert canonicalize_value(raw) == want
+
+
+def test_content_words_unicode_casefold():
+    from lihme.canonical import content_words
+
+    assert content_words("Frau MÜLLER, São Paulo") == {"frau", "müller", "são", "paulo"}
+    assert content_words("the chess_club 2024") == {"chess", "club"}

@@ -197,3 +197,18 @@ def test_duplicate_suggestion_reuses_pending(conn, embed):
     first = apply_decision(conn, embed, _cand(), Decision("UPDATE", fid)).suggestion_id
     again = apply_decision(conn, embed, _cand(), Decision("UPDATE", fid)).suggestion_id
     assert first == again and conn.execute("SELECT COUNT(*) FROM suggestions").fetchone()[0] == 1
+
+
+def test_non_ascii_entity_and_attribute_reach_topic_tree(conn, embed):
+    from lihme.consolidate.extract import _topic_path
+    from lihme.store.topics import topic_tree
+
+    append_turn(conn, embed, 1, "user", "Zoë lives in पुणे")
+    for entity, attribute, value in (("zoë", "city", "पुणे"), ("user", "शहर", "पुणे")):
+        cand = Candidate(entity, attribute, value, "text", f"{entity} {attribute} {value}",
+                         _topic_path(entity, attribute), None, 0.7, (1,))
+        res = apply_decision(conn, embed, cand, Decision("ADD", None))
+        assert get_fact(conn, res.fact_id).attribute == attribute
+    tree = {n.topic.label: n for n in topic_tree(conn)}
+    assert [k.topic.label for k in tree["people"].children] == ["zoë"]
+    assert tree["शहर"].fact_count == 1 and tree["people"].children[0].fact_count == 1

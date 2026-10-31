@@ -55,12 +55,12 @@ STOPWORDS = frozenset({
     "his", "her", "its", "not", "but", "you", "your", "our", "their", "they", "she", "him", "who",
     "into", "onto", "about", "user", "users",
 })
-_WORD = re.compile(r"[a-z]{3,}")
+_WORD = re.compile(r"[^\W\d_]{3,}")
 
 
 def content_words(text: str) -> frozenset[str]:
-    """Lowercased 3+ letter words of `text`, minus STOPWORDS (underscores split words)."""
-    return frozenset(w for w in _WORD.findall((text or "").lower()) if w not in STOPWORDS)
+    """Casefolded 3+ letter words of `text` in any script, minus STOPWORDS (digits and `_` split words)."""
+    return frozenset(w for w in _WORD.findall((text or "").casefold()) if w not in STOPWORDS)
 
 
 def _keep(ch: str) -> bool:

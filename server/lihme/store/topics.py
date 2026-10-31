@@ -1,15 +1,12 @@
 """Topic tree repository."""
 
-import re
-
+from lihme.canonical import normalize_label
 from lihme.store.db import now_iso, transaction
 from lihme.store.models import Topic, TopicNode
 
-_NON_ALNUM = re.compile(r"[^a-z0-9]+")
-
 
 def _label(raw: str) -> str:
-    label = _NON_ALNUM.sub("_", raw.lower()).strip("_")
+    label = normalize_label(raw)
     if not label:
         raise ValueError(f"topic label {raw!r} has no alphanumeric characters")
     return label
