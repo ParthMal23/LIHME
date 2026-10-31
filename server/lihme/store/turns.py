@@ -46,6 +46,14 @@ def turns_after(conn, session_id: int, after_turn_id: int) -> list[Turn]:
     return [_row(r) for r in rows]
 
 
+def last_turn_before(conn, session_id: int, before_turn_id: int, role: str) -> Turn | None:
+    r = conn.execute(
+        "SELECT * FROM turns WHERE session_id = ? AND id < ? AND role = ? ORDER BY id DESC LIMIT 1",
+        (session_id, before_turn_id, role),
+    ).fetchone()
+    return _row(r) if r else None
+
+
 def redact_in_tx(conn, turn_id: int) -> None:
     """Redact without opening a transaction (caller owns it)."""
     conn.execute("UPDATE turns SET content = ?, redacted = 1 WHERE id = ?", (REDACTED_TEXT, turn_id))

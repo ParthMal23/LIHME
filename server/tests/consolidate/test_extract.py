@@ -78,8 +78,10 @@ def test_value_type_derived_from_value():
 
 
 def test_topic_path_derived_without_lists():
-    _, out = _run([_fact(attribute="favorite_food"), _fact(entity="older sister", attribute="name")], TURNS)
-    assert [c.topic_path for c in out] == [("Favorite food",), ("People", "Older sister")]
+    _, out = _run([_fact(attribute="favorite_food"), _fact(entity="older sister", attribute="job"),
+                   _fact(entity="cousin", attribute="name", value="Kestrel")], TURNS)
+    assert [c.topic_path for c in out] == [("Favorite food",), ("People", "Older sister"),
+                                           ("People", "Cousin", "Kestrel")]
 
 
 def test_other_label_is_kept():
@@ -90,7 +92,8 @@ def test_other_label_is_kept():
 def test_schema_has_free_string_labels():
     item = CANDIDATE_SCHEMA["properties"]["facts"]["items"]
     assert set(item["properties"]) == {"entity", "attribute", "value", "statement", "importance",
-                                       "valid_from", "source_turn_index"}
+                                       "valid_from", "source_turn_index", "ended"}
+    assert item["properties"]["ended"] == {"type": "boolean"} and "ended" not in item["required"]
     assert "enum" not in item["properties"]["entity"] and "enum" not in item["properties"]["attribute"]
 
 
@@ -318,3 +321,61 @@ def test_small_context_chunks_turn():
     n_ctx = FakeRuntime().count_tokens(SYSTEM_PROMPT) + MAX_TOKENS + 120
     extract_candidates(rt, [_t(1, _paras(4, words=30))], KnownLabels(), cancel=None, n_ctx=n_ctx)
     assert len([c for c in rt.calls if c[0] == "complete_json"]) > 1
+
+
+def _ctx_run(facts, target, context):
+    rt = FakeRuntime(json_replies=[{"facts": facts}])
+    return rt, extract_candidates(rt, [target], KnownLabels(), context=context, cancel=None)
+
+
+CTX = [_t(1, "My sister Diya just got back from Oslo."), _t(2, "Any allergies I should know about?", "assistant")]
+
+
+def test_context_turns_sent_read_only_and_index_points_at_target():
+    rt, out = _ctx_run([_fact(attribute="allergy", value="peanuts")], _t(3, "Peanuts, badly."), CTX)
+    msg = _user_msg(rt)
+    assert ("Context (do not extract from it):\nuser: My sister Diya just got back from Oslo.\n"
+            "assistant: Any allergies I should know about?\n[1] Peanuts, badly.") in msg
+    assert [(c.value, c.source_turn_ids) for c in out] == [("peanuts", (3,))]
+
+
+def test_value_grounded_in_previous_user_turn_but_not_assistant_alone():
+    facts = [_fact(entity="sister:diya", attribute="job", value="doctor"),
+             _fact(entity="sister:diya", attribute="trip", value="Oslo"),
+             _fact(attribute="pet", value="allergies")]
+    _, out = _ctx_run(facts, _t(3, "She's a doctor."), CTX)
+    assert [(c.entity, c.value) for c in out] == [("sister:diya", "doctor"), ("sister:diya", "oslo")]
+
+
+def test_context_turn_capped():
+    long = _t(1, " ".join(f"w{i}" for i in range(2000)))
+    rt, _ = _ctx_run([], _t(3, "I like tea."), [long])
+    assert FakeRuntime().count_tokens(_user_msg(rt)) < 400
+
+
+def test_ungrounded_person_name_falls_back_to_relation():
+    _, out = _run([_fact(entity="friend:zorblax", attribute="age", value="Pune")], TURNS)
+    assert out[0].entity == "friend"
+
+
+def test_two_friends_stay_distinct_in_one_turn():
+    turns = [_t(1, "My friend Kabir is 21 and my friend Rohan is 25.")]
+    _, out = _run([_fact(entity="friend", attribute="name", value="Kabir"),
+                   _fact(entity="friend:kabir", attribute="age", value="21"),
+                   _fact(entity="friend", attribute="name", value="Rohan"),
+                   _fact(entity="friend:rohan", attribute="age", value="25")], turns)
+    assert sorted((c.entity, c.attribute, c.value) for c in out) == [
+        ("friend:kabir", "age", "21"), ("friend:kabir", "name", "kabir"),
+        ("friend:rohan", "age", "25"), ("friend:rohan", "name", "rohan")]
+
+
+def test_ended_flag_parsed():
+    turns = [_t(1, "I'm not in the rowing club anymore.")]
+    _, out = _run([_fact(attribute="club", value="rowing club", ended=True),
+                   _fact(attribute="sport", value="rowing", ended="yes")], turns)
+    assert [(c.value, c.ended) for c in out] == [("rowing_club", True), ("rowing", False)]
+
+
+def test_prompt_explains_person_keys_and_ended_generically():
+    assert "relation:name" in SYSTEM_PROMPT and "ended" in SYSTEM_PROMPT
+    assert "Context (do not extract from it)" in SYSTEM_PROMPT

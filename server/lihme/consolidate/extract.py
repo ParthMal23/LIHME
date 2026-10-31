@@ -3,11 +3,10 @@
 from __future__ import annotations
 
 import logging
-import math
 import re
 import threading
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import date
 
 from lihme.canonical import (
@@ -16,9 +15,13 @@ from lihme.canonical import (
     content_words,
     normalize_fact_value,
     normalize_label,
+    split_entity,
+    topic_path,
 )
 from lihme.config import DEFAULT_EXTRACT_MAX_TURN_TOKENS
+from lihme.consolidate.chunking import MAX_TURN_CHUNKS, split_turn, views  # noqa: F401 (re-exported)
 from lihme.consolidate.gate import is_noise_turn
+from lihme.consolidate.people import attach_names
 from lihme.runtime.base import ChatMessage, ModelRuntime
 from lihme.store.models import Turn
 
@@ -27,7 +30,8 @@ log = logging.getLogger(__name__)
 MAX_TOKENS = 768
 TEMPLATE_MARGIN = 32  # chat-template tokens around the system and user messages
 MIN_TURN_TOKENS = 64
-MAX_TURN_CHUNKS = 4  # a longer turn is truncated after this many chunks
+CONTEXT_TURN_TOKENS = 300  # each read-only context turn is clipped to its last ~300 tokens
+CONTEXT_HEADER = "Context (do not extract from it):"
 
 CANDIDATE_SCHEMA: dict = {
     "type": "object",
@@ -44,6 +48,7 @@ CANDIDATE_SCHEMA: dict = {
                     "importance": {"type": "number"},
                     "valid_from": {"type": ["string", "null"]},
                     "source_turn_index": {"type": "integer"},
+                    "ended": {"type": "boolean"},
                 },
                 "required": ["entity", "attribute", "value", "statement", "importance",
                              "valid_from", "source_turn_index"],
@@ -56,14 +61,16 @@ CANDIDATE_SCHEMA: dict = {
 SYSTEM_PROMPT = """\
 You read a user's chat message and pick out the facts worth remembering about them.
 You decide what is important. Keep durable facts that would still matter in a later conversation; skip moods, weather, passing remarks, questions and anything the assistant said.
+Lines under "Context (do not extract from it)" are the turns just before the message, there only so you understand it. Take facts from the numbered message only.
 Each fact has:
-- entity: "user" for the speaker. Another person is never "user": use their relation to the user (brother, aunt, coworker, friend) as entity, and their name, job or age are facts of that entity. "my aunt Rosa" gives entity "aunt", attribute "name", value "Rosa".
+- entity: "user" for the speaker. Another person or a pet is never "user": its entity is relation:name, in lowercase, its relation to the user plus its first name, and its name, job or age are facts of that entity. "my aunt Rosa" gives entity "aunt:rosa", attribute "name", value "Rosa". Use the bare relation ("aunt") only when neither the message nor the context gives the name.
 - attribute: a short snake_case label. Reuse a label from "Labels already used" when it means the same thing, otherwise coin one.
 - value: the bare value, ONE thing, in the user's words. "A, B and C" gives three facts with one value each, never one combined value.
 - statement: one short third-person sentence stating the fact.
 - importance: 0 to 1, how much the fact matters for knowing this person.
 - valid_from: the ISO date (YYYY-MM-DD) the fact became true, worked out from "Today is", else null.
 - source_turn_index: the number in brackets.
+- ended: true only when the user says the fact stopped being true ("I don't do X anymore", "I left X"); the value is then the thing that ended. Leave it out otherwise.
 Never guess and never write placeholders. Small talk gives an empty list.
 
 Today is 2026-05-10.
@@ -74,12 +81,20 @@ Labels already used: entities: user; attributes: workplace, home_city
 Today is 2026-05-10.
 Labels already used: entities: user; attributes: age, job
 [1] My brother Teo moved to Halden two weeks ago. I like knitting, chess and the cello.
-{"facts":[{"entity":"brother","attribute":"name","value":"Teo","statement":"The user's brother is Teo.","importance":0.6,"valid_from":null,"source_turn_index":1},{"entity":"brother","attribute":"home_city","value":"Halden","statement":"The user's brother lives in Halden.","importance":0.4,"valid_from":"2026-04-26","source_turn_index":1},{"entity":"user","attribute":"hobby","value":"knitting","statement":"The user likes knitting.","importance":0.5,"valid_from":null,"source_turn_index":1},{"entity":"user","attribute":"hobby","value":"chess","statement":"The user plays chess.","importance":0.5,"valid_from":null,"source_turn_index":1},{"entity":"user","attribute":"hobby","value":"cello","statement":"The user plays the cello.","importance":0.5,"valid_from":null,"source_turn_index":1}]}
+{"facts":[{"entity":"brother:teo","attribute":"name","value":"Teo","statement":"The user's brother is Teo.","importance":0.6,"valid_from":null,"source_turn_index":1},{"entity":"brother:teo","attribute":"home_city","value":"Halden","statement":"The user's brother Teo lives in Halden.","importance":0.4,"valid_from":"2026-04-26","source_turn_index":1},{"entity":"user","attribute":"hobby","value":"knitting","statement":"The user likes knitting.","importance":0.5,"valid_from":null,"source_turn_index":1},{"entity":"user","attribute":"hobby","value":"chess","statement":"The user plays chess.","importance":0.5,"valid_from":null,"source_turn_index":1},{"entity":"user","attribute":"hobby","value":"cello","statement":"The user plays the cello.","importance":0.5,"valid_from":null,"source_turn_index":1}]}
 
 Today is 2026-05-10.
-Labels already used: entities: user, brother; attributes: hobby, name
+Labels already used: entities: user, cousin:ines; attributes: club, name
+Context (do not extract from it):
+user: My cousin Ines is staying with us this week.
+assistant: How nice! What does she do?
+[1] She's a pilot. Sadly I'm not in the rowing club anymore.
+{"facts":[{"entity":"cousin:ines","attribute":"job","value":"pilot","statement":"The user's cousin Ines is a pilot.","importance":0.4,"valid_from":null,"source_turn_index":1},{"entity":"user","attribute":"club","value":"rowing club","statement":"The user is no longer in the rowing club.","importance":0.5,"valid_from":null,"source_turn_index":1,"ended":true}]}
+
+Today is 2026-05-10.
+Labels already used: entities: user, brother:teo; attributes: hobby, name
 [1] We adopted a beagle called Pip yesterday!
-{"facts":[{"entity":"dog","attribute":"name","value":"Pip","statement":"The user's dog, a beagle, is called Pip.","importance":0.6,"valid_from":"2026-05-09","source_turn_index":1}]}
+{"facts":[{"entity":"dog:pip","attribute":"name","value":"Pip","statement":"The user's dog, a beagle, is called Pip.","importance":0.6,"valid_from":"2026-05-09","source_turn_index":1}]}
 
 Today is 2026-05-10.
 Labels already used: entities: user; attributes: hobby
@@ -116,6 +131,7 @@ class Candidate:
     valid_from: str | None
     importance: float
     source_turn_ids: tuple[int, ...]
+    ended: bool = False  # the user said this stopped being true: never added, only retires a match
 
 
 def _sendable(turn: Turn) -> bool:
@@ -125,6 +141,25 @@ def _sendable(turn: Turn) -> bool:
         and turn.content.strip() != "[removed]"
         and not is_noise_turn(turn.content)
     )
+
+
+def _context_ok(turn: Turn) -> bool:
+    return not turn.redacted and turn.content.strip() not in ("", "[removed]")
+
+
+def context_lines(context: Sequence[Turn], count_tokens: Callable[[str], int]) -> list[str]:
+    """The read-only context block: each usable turn flattened and clipped to its last tokens."""
+    usable = [t for t in context if _context_ok(t)]
+    clip = lambda text: split_turn(" ".join(text.split()), count_tokens, CONTEXT_TURN_TOKENS)[-1]  # noqa: E731
+    return [CONTEXT_HEADER, *(f"{t.role}: {clip(t.content)}" for t in usable)] if usable else []
+
+
+@dataclass(frozen=True)
+class _Ground:
+    """Extra grounding text: the previous user turn may ground a value; any context turn may ground
+    a person's name in an entity key. Assistant text alone never grounds a value."""
+    user: str = ""
+    any: str = ""
 
 
 def _nonempty(v: object) -> bool:
@@ -163,12 +198,7 @@ def _grounded(value: str, text: str) -> bool:
     return _whole(value.strip(), text)
 
 
-def _humanize(label: str) -> str:
-    return label.replace("_", " ").capitalize()
-
-
-def _topic_path(entity: str, attribute: str) -> tuple[str, ...]:
-    return (_humanize(attribute),) if entity == "user" else ("People", _humanize(entity))
+_topic_path = topic_path  # kept for callers that import it from here
 
 
 def _importance(v: object) -> float:
@@ -177,19 +207,28 @@ def _importance(v: object) -> float:
     return min(1.0, max(0.0, float(v)))
 
 
-def _parse_item(item: object, turn_ids: Sequence[int], texts: Sequence[str]) -> Candidate:
+def _entity(raw: str, text: str) -> str:
+    """Canonical entity; a person key whose name is not in the turn or its context falls back to the relation."""
+    entity = canonicalize_entity(raw)
+    rel, name = split_entity(entity)
+    return rel if name is not None and not _grounded(name.replace("_", " "), text) else entity
+
+
+def _parse_item(item: object, turn_ids: Sequence[int], texts: Sequence[str], ground: _Ground) -> Candidate:
     """Validate one raw item against general guards only; no label is ever rejected for its name."""
     if not isinstance(item, dict):
         raise ValueError("not an object")
     for key in ("entity", "attribute", "value", "statement"):
         if not _nonempty(item.get(key)):
             raise ValueError(f"bad {key}")
-    entity, attribute = canonicalize_entity(item["entity"]), canonicalize_attribute(item["attribute"])
-    if not entity or not attribute:
-        raise ValueError("label has no letters")
     idx = item.get("source_turn_index")
     if isinstance(idx, bool) or not isinstance(idx, int) or not 1 <= idx <= len(turn_ids):
         raise ValueError("bad source_turn_index")
+    target = texts[idx - 1]
+    entity = _entity(item["entity"], f"{target}\n{ground.any}")
+    attribute = canonicalize_attribute(item["attribute"])
+    if not entity or not attribute:
+        raise ValueError("label has no letters")
     raw = item["value"].strip()
     if normalize_label(raw) in _PLACEHOLDERS:
         raise ValueError("placeholder value")
@@ -197,7 +236,7 @@ def _parse_item(item: object, turn_ids: Sequence[int], texts: Sequence[str]) -> 
     if not norm:
         raise ValueError("value has no letters or digits")
     vtype = _value_type(norm)
-    if vtype != "date" and not _grounded(raw, texts[idx - 1]):
+    if vtype != "date" and not (_grounded(raw, target) or _grounded(raw, ground.user)):
         raise ValueError("value not grounded in source turn")
     return Candidate(
         entity=entity,
@@ -209,13 +248,14 @@ def _parse_item(item: object, turn_ids: Sequence[int], texts: Sequence[str]) -> 
         valid_from=_iso_date(item.get("valid_from")),
         importance=_importance(item.get("importance")),
         source_turn_ids=(turn_ids[idx - 1],),
+        ended=item.get("ended") is True,
     )
 
 
 def _dedupe(cands: Sequence[Candidate]) -> list[Candidate]:
-    merged: dict[tuple[str, str, str], Candidate] = {}
+    merged: dict[tuple[str, str, str, bool], Candidate] = {}
     for c in cands:
-        key = (c.entity, c.attribute, c.value)
+        key = (c.entity, c.attribute, c.value, c.ended)
         prev = merged.get(key)
         if prev is None:
             merged[key] = c
@@ -226,49 +266,8 @@ def _dedupe(cands: Sequence[Candidate]) -> list[Candidate]:
     return list(merged.values())
 
 
-def _cut(text: str, count_tokens: Callable[[str], int], budget: int) -> list[str]:
-    """Cut by words, or by characters when there are no spaces (CJK, pasted blobs), until each fits."""
-    n = count_tokens(text)
-    if n <= budget or len(text) <= 1:
-        return [text]
-    k = max(2, math.ceil(n / budget))
-    words = text.split()
-    if len(words) > 1:
-        step = math.ceil(len(words) / k)
-        parts = [" ".join(words[i:i + step]) for i in range(0, len(words), step)]
-    else:
-        step = math.ceil(len(text) / k)
-        parts = [text[i:i + step] for i in range(0, len(text), step)]
-    return [p for part in parts for p in _cut(part, count_tokens, budget)]
-
-
-def split_turn(text: str, count_tokens: Callable[[str], int], budget: int) -> list[str]:
-    """Pack paragraphs into chunks of at most budget tokens; an over-long paragraph is cut first."""
-    pieces = [p for para in re.split(r"\n\s*\n", text.strip()) for p in _cut(para, count_tokens, budget)]
-    chunks: list[str] = []
-    for piece in pieces:
-        merged = f"{chunks[-1]}\n\n{piece}" if chunks else ""
-        chunks = [*chunks[:-1], merged] if merged and count_tokens(merged) <= budget else [*chunks, piece]
-    return chunks
-
-
-def _views(sent: Sequence[Turn], count_tokens, budget: int, on_drop) -> list[list[Turn]]:
-    """One call for the batch, or, when a turn is over budget, one call per chunk of each turn."""
-    if all(count_tokens(t.content) <= budget for t in sent):
-        return [list(sent)]
-    views: list[list[Turn]] = []
-    for t in sent:
-        chunks = split_turn(t.content, count_tokens, budget)
-        if len(chunks) > MAX_TURN_CHUNKS:
-            item = {"turn_id": t.id, "chunks": len(chunks), "kept": MAX_TURN_CHUNKS}
-            log.warning("extract: turn truncated %r", item)
-            if on_drop is not None:
-                on_drop("turn truncated", item)
-        views = [*views, *([replace(t, content=c)] for c in chunks[:MAX_TURN_CHUNKS])]
-    return views
-
-
-def _extract_once(runtime, sent: Sequence[Turn], header: list[str], cancel, on_drop) -> list[Candidate]:
+def _extract_once(runtime, sent: Sequence[Turn], header: list[str], ground: _Ground, cancel,
+                  on_drop) -> list[Candidate]:
     lines = [*header, *(f"[{i}] {t.content.strip()}" for i, t in enumerate(sent, 1))]
     reply = runtime.complete_json(
         [ChatMessage("system", SYSTEM_PROMPT), ChatMessage("user", "\n".join(lines))],
@@ -284,12 +283,12 @@ def _extract_once(runtime, sent: Sequence[Turn], header: list[str], cancel, on_d
     out: list[Candidate] = []
     for item in raw:
         try:
-            out.append(_parse_item(item, ids, [t.content for t in sent]))
+            out.append(_parse_item(item, ids, [t.content for t in sent], ground))
         except ValueError as exc:
             log.warning("extract: dropped invalid item (%s): %r", exc, item)
             if on_drop is not None:
                 on_drop(str(exc), item)
-    return out
+    return attach_names(out)
 
 
 def turn_budget(count_tokens: Callable[[str], int], header: Sequence[str], max_turn_tokens: int,
@@ -310,14 +309,19 @@ def extract_candidates(
     on_drop: Callable[[str, object], None] | None = None,
     max_turn_tokens: int = DEFAULT_EXTRACT_MAX_TURN_TOKENS,
     n_ctx: int | None = None,
+    context: Sequence[Turn] = (),
 ) -> list[Candidate]:
     """`on_drop(reason, item)` is called for every candidate the guards reject and for a truncated turn.
-    A turn over the budget (`max_turn_tokens`, capped by `n_ctx`) is extracted chunk by chunk."""
+    A turn over the budget (`max_turn_tokens`, capped by `n_ctx`) is extracted chunk by chunk.
+    `context` (the previous user and assistant turns) is sent read-only and never extracted from."""
     sent = [t for t in turns if _sendable(t)]
     if not sent:
         return []
     today = _iso_date(turns[-1].created_at) or date.today().isoformat()
-    header = [f"Today is {today}.", known_labels.line()]
+    usable = [t for t in context if _context_ok(t)]
+    header = [f"Today is {today}.", known_labels.line(), *context_lines(usable, runtime.count_tokens)]
+    ground = _Ground(user="\n".join(t.content for t in usable if t.role == "user"),
+                     any="\n".join(t.content for t in usable))
     budget = turn_budget(runtime.count_tokens, header, max_turn_tokens, n_ctx)
-    views = _views(sent, runtime.count_tokens, budget, on_drop)
-    return _dedupe([c for view in views for c in _extract_once(runtime, view, header, cancel, on_drop)])
+    calls = views(sent, runtime.count_tokens, budget, on_drop)
+    return _dedupe([c for view in calls for c in _extract_once(runtime, view, header, ground, cancel, on_drop)])
