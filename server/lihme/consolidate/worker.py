@@ -11,15 +11,16 @@ from pathlib import Path
 
 from lihme.config import Settings
 from lihme.consolidate.extract import Candidate, KnownLabels, extract_candidates
+from lihme.consolidate.people import attach_person
 from lihme.consolidate.profile_build import build_profile
-from lihme.consolidate.reconcile import apply_decision, decide
+from lihme.consolidate.reconcile import RELATED_K, apply_decision, decide
 from lihme.runtime.base import Cancelled, RuntimeFailure
 from lihme.runtime.gate import RuntimeGate
 from lihme.store.backup import backup
 from lihme.store.db import connect, transaction
-from lihme.store.facts import similar_facts
-from lihme.store.models import Turn
-from lihme.store.turns import turns_after
+from lihme.store.facts import nearest_of_entity, similar_facts
+from lihme.store.models import Fact, Turn
+from lihme.store.turns import get_turn, last_turn_before, turns_after
 
 log = logging.getLogger(__name__)
 
@@ -118,15 +119,42 @@ def _to_candidate(raw: str) -> Candidate:
     return Candidate(**{**d, "topic_path": tuple(d["topic_path"]), "source_turn_ids": tuple(d["source_turn_ids"])})
 
 
+def _turn_text(conn, turn_ids) -> str:
+    """The candidate's source turns: the user's own words, for the reconcile decision."""
+    out = []
+    for tid in turn_ids:
+        try:
+            out = [*out, get_turn(conn, tid).content]
+        except KeyError:
+            continue
+    return "\n".join(out)
+
+
+def _comparable(conn, cand: Candidate, vec) -> list[Fact]:
+    """Same-key facts and vector neighbours, plus the nearest facts of the candidate's own entity."""
+    facts = [*similar_facts(conn, vec, entity=cand.entity, attribute=cand.attribute),
+             *nearest_of_entity(conn, vec, cand.entity, RELATED_K)]
+    return list({f.id: f for f in facts}.values())
+
+
+def _context(conn, sid: int, batch: list[Turn]) -> tuple[Turn, ...]:
+    """The previous user turn and the previous assistant turn before the batch's first user turn."""
+    first = next((t.id for t in batch if t.role == "user"), None)
+    if first is None:
+        return ()
+    found = (last_turn_before(conn, sid, first, role) for role in ("user", "assistant"))
+    return tuple(sorted((t for t in found if t is not None), key=lambda t: t.id))
+
+
 def _process_row(conn, runtime, cancel, counts: Counter, row_id: int, raw: str) -> None:
     if cancel.is_set():
         raise Cancelled()
     status, detail = "done", None
     try:
-        cand = _to_candidate(raw)
+        cand = attach_person(conn, _to_candidate(raw))
         vec = runtime.embed([cand.statement], "document")[0]
-        similar = similar_facts(conn, vec, entity=cand.entity, attribute=cand.attribute)
-        decision = decide(runtime, cand, similar, cancel=cancel)
+        decision = decide(runtime, cand, _comparable(conn, cand, vec),
+                          turn_text=_turn_text(conn, cand.source_turn_ids), cancel=cancel)
         res = apply_decision(conn, lambda t: runtime.embed(t, "document"), cand, decision)
         counts["suggestions" if res.suggestion_id is not None else _COUNT_KEY[res.action]] += 1
     except Cancelled:
@@ -171,7 +199,8 @@ def _extract_batch(conn, runtime, cancel, counts: Counter, sid: int, batch: list
         "session_id": sid, "through_turn_id": through, "reason": reason, "item": item})
     try:
         cands = extract_candidates(runtime, batch, known_labels(conn), cancel=cancel, on_drop=drop,
-                                   max_turn_tokens=budget[0], n_ctx=budget[1])
+                                   max_turn_tokens=budget[0], n_ctx=budget[1],
+                                   context=_context(conn, sid, batch))
     except Cancelled:
         raise
     except Exception as e:  # poison batch: record it and move past rather than retry forever

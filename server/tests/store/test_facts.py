@@ -73,3 +73,15 @@ def test_supersede_inherits_topic_when_none(conn, embed):
                                           topic_id=tid), [], "user")
     new = supersede_fact(conn, embed, old, _fi("user", "city", "Pune"), [], "user")
     assert get_fact(conn, new).topic_id == tid
+
+
+def test_nearest_of_entity_ranks_one_entity_by_distance(conn, embed):
+    from lihme.store.facts import nearest_of_entity
+    near = add_fact(conn, embed, _fi("user", "home_city", "Pune", "User lives in Pune"), [], "user")
+    far = add_fact(conn, embed, _fi("user", "pet", "dog", "User has a dog"), [], "user")
+    add_fact(conn, embed, _fi("friend:kabir", "city", "Pune", "User lives in Pune"), [], "user")
+    gone = add_fact(conn, embed, _fi("user", "town", "Pune", "User lives in Pune"), [], "user")
+    retire_fact(conn, gone)
+    out = nearest_of_entity(conn, embed(["User lives in Pune"])[0], "user", k=5)
+    assert [f.id for f in out] == [near, far]
+    assert len(nearest_of_entity(conn, embed(["x"])[0], "user", k=1)) == 1

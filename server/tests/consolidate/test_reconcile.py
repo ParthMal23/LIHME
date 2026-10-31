@@ -120,11 +120,9 @@ def test_llm_decision_add(conn, embed):
     assert d == Decision("ADD", None) and len(rt.calls) == 1
 
 
-@pytest.mark.parametrize("reply", [{"action": "UPDATE", "fact_id": 999},
-                                   {"action": "RETIRE", "fact_id": 999}])
-def test_unknown_id_coerced_to_add(conn, embed, reply):
+def test_unknown_action_coerced_to_add(conn, embed):
     fid = _existing(conn, embed, attribute="hobby", value="chess")
-    rt = FakeRuntime(json_replies=[reply])
+    rt = FakeRuntime(json_replies=[{"action": "RETIRE", "fact_id": 999}])
     assert decide(rt, _cand("go", "hobby"), _similar(conn, fid), cancel=None) == Decision("ADD", None)
 
 
@@ -170,20 +168,19 @@ def test_llm_update_with_valid_id(conn, embed):
     assert decide(rt, _cand("go", "hobby"), _similar(conn, fid), cancel=None) == Decision("UPDATE", fid)
 
 
-def test_no_same_key_fact_adds_without_llm(conn, embed):
-    fid = _existing(conn, embed, attribute="hobby", value="chess")
+def test_no_fact_of_the_entity_adds_without_llm(conn, embed):
     rt = FakeRuntime()
-    assert decide(rt, _cand("tea", "drink"), _similar(conn, fid), cancel=None) == Decision("ADD", None)
+    assert decide(rt, _cand("tea", "drink"), [], cancel=None) == Decision("ADD", None)
     assert rt.calls == []
 
 
-def test_llm_sees_only_same_key_facts(conn, embed):
+def test_llm_sees_same_key_facts_first(conn, embed):
     a = _existing(conn, embed, attribute="hobby", value="chess")
     b = _existing(conn, embed, attribute="drink", value="tea")
     rt = FakeRuntime(json_replies=[{"action": "ADD", "fact_id": None}])
-    decide(rt, _cand("go", "hobby"), [get_fact(conn, a), get_fact(conn, b)], cancel=None)
+    decide(rt, _cand("go", "hobby"), [get_fact(conn, b), get_fact(conn, a)], cancel=None)
     prompt = rt.calls[0][1][0][1].content
-    assert f"[{a}]" in prompt and f"[{b}]" not in prompt
+    assert prompt.index(f"[{a}]") < prompt.index(f"[{b}]")
 
 
 def test_llm_retire_becomes_add(conn, embed):
@@ -212,3 +209,145 @@ def test_non_ascii_entity_and_attribute_reach_topic_tree(conn, embed):
     tree = {n.topic.label: n for n in topic_tree(conn)}
     assert [k.topic.label for k in tree["people"].children] == ["zoë"]
     assert tree["शहर"].fact_count == 1 and tree["people"].children[0].fact_count == 1
+
+
+# --- fix group B: C5 label drift, I1 turn text and invalid targets, I2 ended, I6 user edits, C6 name guard
+
+
+def _ended(value="vegetarian", attribute="diet"):
+    return Candidate("user", attribute, value, "text", f"The user is no longer {value}.", ("Diet",), None,
+                     0.6, (1,), ended=True)
+
+
+def _prompt(rt):
+    return rt.calls[0][1][0][1].content
+
+
+def test_other_label_same_entity_goes_through_model(conn, embed):
+    fid = _existing(conn, embed, "indore", "city")
+    rt = FakeRuntime(json_replies=[{"action": "UPDATE", "fact_id": fid}])
+    d = decide(rt, _cand("pune", "home_city"), _similar(conn, fid), turn_text="I moved to Pune.")
+    assert d == Decision("UPDATE", fid)
+    assert f"[{fid}] user / city = indore" in _prompt(rt)
+    t = append_turn(conn, embed, 1, "user", "I moved to Pune.")
+    res = apply_decision(conn, embed, _cand("pune", "home_city", turns=(t,)), d)
+    assert [(f.attribute, f.value) for f in list_facts(conn)] == [("home_city", "pune")]
+    assert get_fact(conn, res.fact_id).supersedes_id == fid and get_fact(conn, fid).status == "retired"
+
+
+def test_decision_sees_the_users_words(conn, embed):
+    fid = _existing(conn, embed, "chess", "hobby")
+    rt = FakeRuntime(json_replies=[{"action": "ADD", "fact_id": None}])
+    decide(rt, _cand("swimming", "hobby"), _similar(conn, fid), turn_text="I also tried swimming once.")
+    assert 'User said: "I also tried swimming once."' in _prompt(rt)
+
+
+def test_related_facts_are_same_entity_and_at_most_five(conn, embed):
+    mine = [_existing(conn, embed, f"v{i}", f"attr{i}") for i in range(7)]
+    other = add_fact(conn, embed, FactInput("friend:kabir", "city", "goa", "text", "Kabir lives in Goa", 0.5),
+                     [], "consolidator")
+    rt = FakeRuntime(json_replies=[{"action": "ADD", "fact_id": None}])
+    similar = [get_fact(conn, i) for i in (other, *mine)]
+    decide(rt, _cand("pune", "city"), similar, turn_text="I live in Pune.")
+    p = _prompt(rt)
+    assert [f"[{i}]" in p for i in mine] == [True] * 5 + [False] * 2 and f"[{other}]" not in p
+
+
+def test_other_entity_only_adds_without_model(conn, embed):
+    other = add_fact(conn, embed, FactInput("friend:kabir", "city", "goa", "text", "Kabir lives in Goa", 0.5),
+                     [], "consolidator")
+    rt = FakeRuntime()
+    assert decide(rt, _cand("pune", "city"), [get_fact(conn, other)]) == Decision("ADD", None)
+    assert rt.calls == []
+
+
+@pytest.mark.parametrize("reply", [{"action": "UPDATE", "fact_id": 999}, {"action": "NOOP", "fact_id": None},
+                                   {"action": "UPDATE", "fact_id": True}])
+def test_invalid_target_becomes_noop_with_log_note(conn, embed, reply):
+    fid = _existing(conn, embed, "chess", "hobby")
+    rt = FakeRuntime(json_replies=[reply])
+    d = decide(rt, _cand("go", "hobby"), _similar(conn, fid), turn_text="I play go.")
+    assert (d.action, d.fact_id) == ("NOOP", None) and d.note
+    apply_decision(conn, embed, _cand("go", "hobby"), d)
+    assert len(list_facts(conn)) == 1
+    row = conn.execute("SELECT kind, detail_json FROM activity_log").fetchone()
+    assert row[0] == "reconcile.noop" and json.loads(row[1])["note"] == d.note
+
+
+def test_no_longer_retires_the_matching_fact(conn, embed):
+    fid = _existing(conn, embed, "vegetarian", "diet")
+    rt = FakeRuntime()
+    d = decide(rt, _ended(), _similar(conn, fid), turn_text="I'm not vegetarian anymore.")
+    assert d == Decision("RETIRE", fid) and rt.calls == []
+    res = apply_decision(conn, embed, _ended(), d)
+    assert res.action == "RETIRE" and get_fact(conn, fid).status == "retired" and list_facts(conn) == []
+
+
+def test_no_longer_against_user_fact_becomes_suggestion(conn, embed):
+    fid = _existing(conn, embed, "vegetarian", "diet", by="user")
+    d = decide(FakeRuntime(), _ended(), _similar(conn, fid), turn_text="I'm not vegetarian anymore.")
+    res = apply_decision(conn, embed, _ended(), d)
+    assert res.suggestion_id is not None and get_fact(conn, fid).status == "active"
+    assert json.loads(conn.execute("SELECT candidate_json FROM suggestions").fetchone()[0])["action"] == "RETIRE"
+
+
+def test_ended_with_nothing_to_match_is_logged_noop(conn, embed):
+    d = decide(FakeRuntime(), _ended(), [], turn_text="I'm not vegetarian anymore.")
+    assert (d.action, d.fact_id) == ("NOOP", None) and d.note
+    apply_decision(conn, embed, _ended(), d)
+    assert list_facts(conn) == [] and _log_kinds(conn) == ["reconcile.noop"]
+
+
+@pytest.mark.parametrize("reply, expect", [({"action": "NOOP", "fact_id": "ID"}, "RETIRE"),
+                                           ({"action": "UPDATE", "fact_id": "ID"}, "RETIRE"),
+                                           ({"action": "ADD", "fact_id": None}, "NOOP")])
+def test_ended_other_label_asks_model(conn, embed, reply, expect):
+    fid = _existing(conn, embed, "rowing_club", "sports_club")
+    rt = FakeRuntime(json_replies=[{**reply, "fact_id": fid if reply["fact_id"] else None}])
+    d = decide(rt, _ended("rowing_club", "club"), _similar(conn, fid), turn_text="I left the rowing club.")
+    assert d.action == expect and "ENDED" in _prompt(rt)
+    assert d.fact_id == (fid if expect == "RETIRE" else None)
+
+
+def test_add_next_to_user_fact_becomes_suggestion(conn, embed):
+    fid = _existing(conn, embed, "8.2", "cgpa", by="user")
+    res = apply_decision(conn, embed, _cand("8.4", "cgpa"), Decision("ADD", None))
+    assert res.suggestion_id is not None and [f.id for f in list_facts(conn)] == [fid]
+    assert conn.execute("SELECT fact_id FROM suggestions").fetchone()[0] == fid
+
+
+def test_update_of_consolidator_fact_next_to_user_fact_becomes_suggestion(conn, embed):
+    _existing(conn, embed, "chess", "hobby", by="user")
+    other = _existing(conn, embed, "go", "hobby")
+    res = apply_decision(conn, embed, _cand("shogi", "hobby"), Decision("UPDATE", other))
+    assert res.suggestion_id is not None and get_fact(conn, other).status == "active"
+
+
+def test_spurious_user_name_does_not_overwrite_real_name(conn, embed):
+    fid = _existing(conn, embed, "arjun", "name")
+    rt = FakeRuntime(json_replies=[{"action": "UPDATE", "fact_id": fid}])
+    cand = _cand("kabir", "name")
+    d = decide(rt, cand, _similar(conn, fid), turn_text="My friend Kabir is 21.")
+    assert d.suggest
+    res = apply_decision(conn, embed, cand, d)
+    assert res.suggestion_id is not None and [f.value for f in list_facts(conn)] == ["arjun"]
+
+
+def test_grounded_user_name_updates_normally(conn, embed):
+    fid = _existing(conn, embed, "arjun", "name")
+    rt = FakeRuntime(json_replies=[{"action": "UPDATE", "fact_id": fid}])
+    d = decide(rt, _cand("kabir", "name"), _similar(conn, fid), turn_text="Actually, my name is Kabir.")
+    assert d == Decision("UPDATE", fid)
+
+
+def test_spurious_first_user_name_is_a_suggestion(conn, embed):
+    d = decide(FakeRuntime(), _cand("kabir", "name"), [], turn_text="Kabir said hi.")
+    assert d.suggest
+    res = apply_decision(conn, embed, _cand("kabir", "name"), d)
+    assert res.suggestion_id is not None and list_facts(conn) == []
+
+
+def test_ended_candidate_is_never_written(conn, embed):
+    for d in (Decision("ADD", None), Decision("UPDATE", _existing(conn, embed, "vegan", "diet"))):
+        assert apply_decision(conn, embed, _ended(), d).action == "NOOP"
+    assert [f.value for f in list_facts(conn)] == ["vegan"]

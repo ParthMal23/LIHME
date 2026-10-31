@@ -160,6 +160,15 @@ def similar_facts(conn, embedding: Sequence[float], *, entity: str | None,
     return out
 
 
+def nearest_of_entity(conn, embedding: Sequence[float], entity: str, k: int = 5) -> list[Fact]:
+    """The k active facts of one entity nearest to `embedding` (exact scan over that entity's facts)."""
+    rows = conn.execute(
+        "SELECT f.* FROM facts f JOIN fact_vec v ON v.fact_id = f.id WHERE f.entity=? AND f.status='active' "
+        "ORDER BY vec_distance_l2(v.embedding, ?), f.id LIMIT ?",
+        (entity, sqlite_vec.serialize_float32(list(embedding)), k)).fetchall()
+    return [_fact(conn, r) for r in rows]
+
+
 def mark_recalled(conn, fact_ids: Sequence[int]) -> None:
     with transaction(conn):
         now = now_iso()

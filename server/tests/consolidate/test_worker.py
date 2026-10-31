@@ -285,3 +285,45 @@ def test_operational_error_classification():
     assert _transient(sqlite3.OperationalError("database table is busy"))
     assert not _transient(sqlite3.OperationalError("Dimension mismatch for inserted vector"))
     assert not _transient(ValueError("bad"))
+
+
+def _say(conn, role, text):
+    return append_turn(conn, lambda t: FakeRuntime().embed(t, "document"), 1, role, text)
+
+
+def _prompts(rt):
+    return [args[0][1].content for kind, args in rt.calls if kind == "complete_json"]
+
+
+def test_extraction_gets_previous_turns_as_read_only_context(db, settings):
+    _say(db, "user", "My sister Diya just got back from Oslo.")
+    _say(db, "assistant", "Lovely. What does she do?")
+    _say(db, "user", "She's a doctor.")
+    rt = FakeRuntime(json_replies=[_extract(), _extract()])
+    run_consolidation(settings.db_path, rt, RuntimeGate(), settings)
+    second = _prompts(rt)[1]
+    assert ("Context (do not extract from it):\nuser: My sister Diya just got back from Oslo.\n"
+            "assistant: Lovely. What does she do?\n[1] She's a doctor.") in second
+    assert "Context" not in _prompts(rt)[0]
+
+
+def test_decide_sees_turn_text_and_other_label(db, settings):
+    _say(db, "user", "I live in Indore these days.")
+    _say(db, "user", "We moved to Pune last week.")
+    rt = FakeRuntime(json_replies=[_extract(_fact("city", "Indore")), _extract(_fact("home_city", "Pune")),
+                                   {"action": "UPDATE", "fact_id": 1}])
+    s = run_consolidation(settings.db_path, rt, RuntimeGate(), settings)
+    assert 'User said: "We moved to Pune last week."' in _prompts(rt)[2]
+    assert (s.added, s.updated) == (1, 1)
+    assert [r[0] for r in db.execute("SELECT attribute FROM facts WHERE status='active'")] == ["home_city"]
+
+
+def test_relation_only_fact_attaches_to_the_known_person(db, settings):
+    _say(db, "user", "My friend Kabir is great.")
+    _say(db, "user", "My friend turned 25 today.")
+    kabir = {**_fact("name", "Kabir"), "entity": "friend"}
+    age = {**_fact("age", "25"), "entity": "friend"}
+    rt = FakeRuntime(json_replies=[_extract(kabir), _extract(age)])
+    run_consolidation(settings.db_path, rt, RuntimeGate(), settings)
+    rows = db.execute("SELECT entity, attribute FROM facts WHERE status='active' ORDER BY id").fetchall()
+    assert [tuple(r) for r in rows] == [("friend:kabir", "name"), ("friend:kabir", "age")]
