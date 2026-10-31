@@ -7,6 +7,7 @@ from datetime import datetime
 from functools import partial
 from pathlib import Path
 
+from lihme.runs import finish_run, start_run
 from lihme.canonical import canonicalize_attribute, canonicalize_entity, content_words, normalize_fact_value
 from lihme.seed import TURN_GAP, _utc
 from lihme.store.db import connect, transaction
@@ -116,6 +117,13 @@ def score_db(db_path: Path, seed_dir: Path) -> ReplayReport:
 def replay_seed(conn_path: Path, runtime, gate, settings, seed_dir: Path) -> ReplayReport:
     from lihme.consolidate.worker import run_consolidation
 
-    log_sessions(conn_path, partial(runtime.embed, kind="document"), seed_dir)
-    run_consolidation(conn_path, runtime, gate, settings)
-    return score_db(conn_path, seed_dir)
+    manifest = start_run("seed_replay", conn_path, seed_dir, getattr(runtime, "model_id", "unknown"))
+    try:
+        log_sessions(conn_path, partial(runtime.embed, kind="document"), seed_dir)
+        run_consolidation(conn_path, runtime, gate, settings)
+        report = score_db(conn_path, seed_dir)
+    except BaseException:
+        finish_run(manifest, "failed")
+        raise
+    finish_run(manifest, "done", report)
+    return report

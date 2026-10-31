@@ -8,7 +8,7 @@ from lihme.config import load_settings
 
 COMMANDS = (
     "serve", "seed", "consolidate", "eval", "bench",
-    "backup", "restore", "export", "import", "fetch-models",
+    "backup", "restore", "export", "import", "fetch-models", "monitor",
 )
 
 
@@ -28,6 +28,9 @@ def main(argv: list[str] | None = None) -> int:
             p.add_argument("--seed-dir", type=Path)
             p.add_argument("--note", default="baseline")
             p.add_argument("--out", type=Path)
+        if name == "monitor":
+            p.add_argument("--port", type=int, default=11436)
+            p.add_argument("--ledger", type=Path)
         if name == "restore":
             p.add_argument("path", type=Path)
         if name == "bench":
@@ -41,6 +44,11 @@ def main(argv: list[str] | None = None) -> int:
 
         for name, path in fetch_models(load_settings().data_dir / "models", args.which).items():
             print(f"{name}: {path}")
+        return 0
+    if args.command == "monitor":
+        from lihme.monitor import DEFAULT_LEDGER, serve
+
+        serve(args.port, args.ledger or DEFAULT_LEDGER)
         return 0
     if args.command == "bench":
         from dataclasses import replace
