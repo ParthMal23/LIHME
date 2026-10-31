@@ -7,6 +7,8 @@ from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Literal
 
+DEFAULT_EXTRACT_MAX_TURN_TOKENS = 1500
+
 
 @dataclass(frozen=True)
 class Settings:
@@ -27,7 +29,7 @@ class Settings:
     recall_max_turns: int = 3
     recall_token_budget: int = 600
     profile_token_budget: int = 500
-    extract_max_turn_tokens: int = 1500
+    extract_max_turn_tokens: int = DEFAULT_EXTRACT_MAX_TURN_TOKENS
     backups_keep: int = 10
     kv_cache_keep: int = 3
     redact_sources_on_delete: bool = True

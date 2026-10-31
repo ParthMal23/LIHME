@@ -8,10 +8,14 @@ import pytest
 from lihme.config import load_settings
 from lihme.consolidate.extract import (
     CANDIDATE_SCHEMA,
+    MAX_TOKENS,
     MAX_TURN_CHUNKS,
+    SYSTEM_PROMPT,
     Candidate,
     KnownLabels,
     extract_candidates,
+    split_turn,
+    turn_budget,
 )
 from lihme.runtime.base import JsonOutputError
 from lihme.runtime.fake import FakeRuntime
@@ -282,3 +286,35 @@ def test_chunks_capped_and_truncation_reported():
                        on_drop=lambda reason, item: drops.append((reason, item)))
     assert len([c for c in rt.calls if c[0] == "complete_json"]) == MAX_TURN_CHUNKS
     assert drops == [("turn truncated", {"turn_id": 1, "chunks": 10, "kept": MAX_TURN_CHUNKS})]
+
+
+def test_unspaced_text_cut_by_characters():
+    chunks = split_turn("我" * 3000, len, 1000)
+    assert len(chunks) >= 3 and all(len(c) <= 1000 for c in chunks) and "".join(chunks) == "我" * 3000
+
+
+@pytest.mark.parametrize("value, text, kept", [
+    ("Müller", "Frau Müller teaches me maths.", True),
+    ("Müller", "I spoke to the caller today.", False),
+    ("cat", "I like concatenation.", False),
+    ("José Martinez", "My friend José Martinez visited.", True),
+])
+def test_grounding_matches_whole_unicode_words(value, text, kept):
+    _, out = _run([_fact(attribute="note", value=value)], [_t(1, text)])
+    assert bool(out) is kept
+
+
+def test_turn_budget_capped_by_context():
+    count = FakeRuntime().count_tokens
+    header = ["Today is 2026-10-31.", KnownLabels().line()]
+    assert turn_budget(count, header, 1500, n_ctx=100_000) == 1500
+    overhead = count(SYSTEM_PROMPT) + count("\n".join(header))
+    tight = turn_budget(count, header, 1500, n_ctx=overhead + MAX_TOKENS + 300)
+    assert 0 < tight < 300
+
+
+def test_small_context_chunks_turn():
+    rt = FakeRuntime()
+    n_ctx = FakeRuntime().count_tokens(SYSTEM_PROMPT) + MAX_TOKENS + 120
+    extract_candidates(rt, [_t(1, _paras(4, words=30))], KnownLabels(), cancel=None, n_ctx=n_ctx)
+    assert len([c for c in rt.calls if c[0] == "complete_json"]) > 1

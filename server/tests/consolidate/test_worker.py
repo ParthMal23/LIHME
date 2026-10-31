@@ -1,4 +1,5 @@
 import json
+import sqlite3
 import threading
 import time
 from dataclasses import replace
@@ -7,7 +8,7 @@ import pytest
 
 from lihme.consolidate import worker
 from lihme.consolidate.worker import MAX_USER_TURNS_PER_BATCH, run_consolidation
-from lihme.runtime.base import Cancelled
+from lihme.runtime.base import Cancelled, RuntimeFailure
 from lihme.runtime.fake import FakeRuntime
 from lihme.runtime.gate import RuntimeGate
 from lihme.store.db import connect, migrate
@@ -236,3 +237,42 @@ def test_long_turn_chunked_by_setting(db, settings):
     rt = FakeRuntime()
     run_consolidation(settings.db_path, rt, RuntimeGate(), replace(settings, extract_max_turn_tokens=12))
     assert _calls(rt) == 3
+
+
+@pytest.mark.parametrize("exc", [RuntimeFailure("ollama down"), sqlite3.OperationalError("database is locked"),
+                                 ConnectionError("refused")])
+def test_transient_extract_error_ends_run_without_advancing(db, settings, exc):
+    _turns(db, 2)
+    s = run_consolidation(settings.db_path, _RaiseOnCall(exc, {1}), RuntimeGate(), settings)
+    assert s.error == f"{type(exc).__name__}: {exc}" and s.skipped == 0 and not s.cancelled
+    assert _pointer(db, 1) is None
+    assert db.execute("SELECT COUNT(*) FROM consolidation_candidates").fetchone()[0] == 0
+    kinds = [r[0] for r in db.execute("SELECT kind FROM activity_log")]
+    assert "consolidate.transient" in kinds
+    retry = run_consolidation(settings.db_path, FakeRuntime(), RuntimeGate(), settings)
+    assert retry.error is None and _pointer(db, 1) == 2
+
+
+def test_transient_candidate_error_leaves_it_pending(db, settings):
+    _turns(db, 1)
+    rt = _RaiseOnCall(RuntimeFailure("ollama down"), {2},
+                      json_replies=[_extract(_fact("hobby", "chess"), _fact("hobby", "go"))])
+    s = run_consolidation(settings.db_path, rt, RuntimeGate(), settings)
+    assert s.error and s.added == 1 and _pointer(db, 1) is None
+    st = [r[0] for r in db.execute("SELECT status FROM consolidation_candidates ORDER BY id")]
+    assert st == ["done", "pending"]
+    retry = run_consolidation(settings.db_path, FakeRuntime(), RuntimeGate(), settings)
+    assert retry.error is None and _pointer(db, 1) == 1
+
+
+def test_run_passes_context_size_to_extraction(db, settings, monkeypatch):
+    _turns(db, 1)
+    seen = {}
+
+    def fake_extract(*a, **kw):
+        seen.update(kw)
+        return []
+
+    monkeypatch.setattr(worker, "extract_candidates", fake_extract)
+    run_consolidation(settings.db_path, FakeRuntime(), RuntimeGate(), replace(settings, n_ctx=2048))
+    assert seen["n_ctx"] == 2048 and seen["max_turn_tokens"] == settings.extract_max_turn_tokens

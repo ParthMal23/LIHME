@@ -82,9 +82,10 @@ class OllamaRuntime:
             raise Cancelled()
         body = self._body(messages, max_tokens=max_tokens, temperature=0.0,
                           stream=True, format=schema)
+        text = "".join(self._stream(body, cancel))  # RuntimeFailure propagates: transient
         try:
-            obj = json.loads("".join(self._stream(body, cancel)))
-        except (RuntimeFailure, ValueError) as exc:
+            obj = json.loads(text)
+        except ValueError as exc:
             raise JsonOutputError(f"ollama JSON completion failed: {exc}") from exc
         _check_schema(obj, schema)
         return obj
@@ -93,11 +94,14 @@ class OllamaRuntime:
         self, texts: Sequence[str], kind: Literal["query", "document"]
     ) -> list[list[float]]:
         prefix = f"search_{kind}: "
-        resp = self._client.post(
-            f"{self._url}/api/embed",
-            json={"model": _EMBED_MODEL, "input": [prefix + t for t in texts]},
-        )
-        resp.raise_for_status()
+        try:
+            resp = self._client.post(
+                f"{self._url}/api/embed",
+                json={"model": _EMBED_MODEL, "input": [prefix + t for t in texts]},
+            )
+            resp.raise_for_status()
+        except httpx.HTTPError as exc:
+            raise RuntimeFailure(f"ollama embed failed: {exc}") from exc
         return [_normalise(v) for v in resp.json()["embeddings"]]
 
     def count_tokens(self, text: str) -> int:

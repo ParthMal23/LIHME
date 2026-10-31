@@ -80,7 +80,7 @@ def test_complete_json_bad_output_raises(settings, content):
 @respx.mock
 def test_complete_json_http_error_raises(settings):
     respx.post(f"{URL}/api/chat").mock(return_value=httpx.Response(500))
-    with pytest.raises(JsonOutputError):
+    with pytest.raises(RuntimeFailure):  # transient: the worker retries rather than skips
         _rt(settings).complete_json(MSGS, SCHEMA, max_tokens=8)
 
 

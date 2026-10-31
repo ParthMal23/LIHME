@@ -17,6 +17,7 @@ from lihme.canonical import (
     normalize_fact_value,
     normalize_label,
 )
+from lihme.config import DEFAULT_EXTRACT_MAX_TURN_TOKENS
 from lihme.consolidate.gate import is_noise_turn
 from lihme.runtime.base import ChatMessage, ModelRuntime
 from lihme.store.models import Turn
@@ -24,7 +25,8 @@ from lihme.store.models import Turn
 log = logging.getLogger(__name__)
 
 MAX_TOKENS = 768
-MAX_TURN_TOKENS = 1500  # default per-call budget for one user turn
+TEMPLATE_MARGIN = 32  # chat-template tokens around the system and user messages
+MIN_TURN_TOKENS = 64
 MAX_TURN_CHUNKS = 4  # a longer turn is truncated after this many chunks
 
 CANDIDATE_SCHEMA: dict = {
@@ -150,14 +152,14 @@ def _whole(token: str, text: str) -> bool:
 
 
 def _grounded(value: str, text: str) -> bool:
-    """Every number must appear as a whole number; else one content word must appear;
-    else (a short value such as "go") the whole value must appear as a word."""
+    """Every number must appear as a whole number; else one content word must appear as a
+    whole word; else (a short value such as "go") the whole value must appear as a word."""
     nums = _NUMBER.findall(value)
     if nums:
         return all(_whole(n, text) for n in nums)
     words = content_words(value)
     if words:
-        return any(w in text.lower() for w in words)
+        return bool(words & content_words(text))
     return _whole(value.strip(), text)
 
 
@@ -224,19 +226,25 @@ def _dedupe(cands: Sequence[Candidate]) -> list[Candidate]:
     return list(merged.values())
 
 
-def _cut_words(para: str, n_tokens: int, budget: int) -> list[str]:
-    # ponytail: even word split approximates the budget; a token-exact cut is not worth it here
-    words = para.split()
-    step = max(1, math.ceil(len(words) / math.ceil(n_tokens / budget)))
-    return [" ".join(words[i:i + step]) for i in range(0, len(words), step)]
+def _cut(text: str, count_tokens: Callable[[str], int], budget: int) -> list[str]:
+    """Cut by words, or by characters when there are no spaces (CJK, pasted blobs), until each fits."""
+    n = count_tokens(text)
+    if n <= budget or len(text) <= 1:
+        return [text]
+    k = max(2, math.ceil(n / budget))
+    words = text.split()
+    if len(words) > 1:
+        step = math.ceil(len(words) / k)
+        parts = [" ".join(words[i:i + step]) for i in range(0, len(words), step)]
+    else:
+        step = math.ceil(len(text) / k)
+        parts = [text[i:i + step] for i in range(0, len(text), step)]
+    return [p for part in parts for p in _cut(part, count_tokens, budget)]
 
 
 def split_turn(text: str, count_tokens: Callable[[str], int], budget: int) -> list[str]:
-    """Pack paragraphs into chunks of at most ~budget tokens; an over-long paragraph is cut by words."""
-    pieces: list[str] = []
-    for para in re.split(r"\n\s*\n", text.strip()):
-        n = count_tokens(para)
-        pieces = [*pieces, *(_cut_words(para, n, budget) if n > budget else [para])]
+    """Pack paragraphs into chunks of at most budget tokens; an over-long paragraph is cut first."""
+    pieces = [p for para in re.split(r"\n\s*\n", text.strip()) for p in _cut(para, count_tokens, budget)]
     chunks: list[str] = []
     for piece in pieces:
         merged = f"{chunks[-1]}\n\n{piece}" if chunks else ""
@@ -284,6 +292,15 @@ def _extract_once(runtime, sent: Sequence[Turn], header: list[str], cancel, on_d
     return out
 
 
+def turn_budget(count_tokens: Callable[[str], int], header: Sequence[str], max_turn_tokens: int,
+                n_ctx: int | None) -> int:
+    """The setting, capped so system prompt + header + turn + reply fit n_ctx (None: no cap)."""
+    if n_ctx is None:
+        return max_turn_tokens
+    overhead = count_tokens(SYSTEM_PROMPT) + count_tokens(" ".join(header)) + TEMPLATE_MARGIN
+    return min(max_turn_tokens, max(MIN_TURN_TOKENS, n_ctx - overhead - MAX_TOKENS))
+
+
 def extract_candidates(
     runtime: ModelRuntime,
     turns: Sequence[Turn],
@@ -291,14 +308,16 @@ def extract_candidates(
     *,
     cancel: threading.Event | None = None,
     on_drop: Callable[[str, object], None] | None = None,
-    max_turn_tokens: int = MAX_TURN_TOKENS,
+    max_turn_tokens: int = DEFAULT_EXTRACT_MAX_TURN_TOKENS,
+    n_ctx: int | None = None,
 ) -> list[Candidate]:
     """`on_drop(reason, item)` is called for every candidate the guards reject and for a truncated turn.
-    A turn over `max_turn_tokens` is extracted chunk by chunk so the prompt fits the context."""
+    A turn over the budget (`max_turn_tokens`, capped by `n_ctx`) is extracted chunk by chunk."""
     sent = [t for t in turns if _sendable(t)]
     if not sent:
         return []
     today = _iso_date(turns[-1].created_at) or date.today().isoformat()
     header = [f"Today is {today}.", known_labels.line()]
-    views = _views(sent, runtime.count_tokens, max_turn_tokens, on_drop)
+    budget = turn_budget(runtime.count_tokens, header, max_turn_tokens, n_ctx)
+    views = _views(sent, runtime.count_tokens, budget, on_drop)
     return _dedupe([c for view in views for c in _extract_once(runtime, view, header, cancel, on_drop)])
