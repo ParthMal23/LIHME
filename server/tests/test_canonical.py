@@ -245,3 +245,12 @@ def test_content_words_unicode_casefold():
 
     assert content_words("Frau MÜLLER, São Paulo") == {"frau", "müller", "são", "paulo"}
     assert content_words("the chess_club 2024") == {"chess", "club"}
+
+
+def test_person_entity_keys():
+    from lihme.canonical import person_entity, split_entity
+    assert canonicalize_entity("Friend:Kabir") == "friend:kabir"
+    assert canonicalize_entity("Mom: Rosa Diaz") == "mother:rosa"
+    assert canonicalize_entity("friend:") == "friend" and canonicalize_entity("user:kabir") == "user"
+    assert person_entity("sister", "") == "sister"
+    assert split_entity("friend:kabir") == ("friend", "kabir") and split_entity("friend") == ("friend", None)

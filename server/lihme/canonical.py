@@ -76,7 +76,30 @@ def normalize_label(label: str) -> str:
     return re.sub(r"_+", "_", normalized).strip("_")
 
 
+PERSON_SEP = ":"
+
+
+def person_entity(relation: str, name: str) -> str:
+    """The entity key of another person: `relation:first_name` (`friend:kabir`), or the bare relation
+    when no name is known. The user is never a person key."""
+    rel = _canonical_relation(relation)
+    first = normalize_label(name).split("_")[0] if name else ""
+    return f"{rel}{PERSON_SEP}{first}" if rel and first and rel != "user" else rel
+
+
+def split_entity(entity: str) -> tuple[str, str | None]:
+    """`friend:kabir` -> ("friend", "kabir"); `friend` -> ("friend", None)."""
+    rel, sep, name = entity.partition(PERSON_SEP)
+    return (rel, name or None) if sep else (entity, None)
+
+
 def canonicalize_entity(label: str) -> str:
+    """Canonical entity label; a `relation:name` label keeps its person key (see person_entity)."""
+    rel, sep, name = (label or "").partition(PERSON_SEP)
+    return person_entity(rel, name) if sep else _canonical_relation(label)
+
+
+def _canonical_relation(label: str) -> str:
     normalized = normalize_label(label)
     normalized = re.sub(r"^(the_)?users_", "", normalized)
     normalized = re.sub(r"^(the_)?user_", "", normalized)
@@ -274,3 +297,15 @@ def infer_metadata_from_memory(content: str, trace_label: str = "", category_lab
         "value_text": value_text,
         "value_type": canonicalize_value_type(value_type),
     }
+
+
+def _humanize(label: str) -> str:
+    return label.replace("_", " ").capitalize()
+
+
+def topic_path(entity: str, attribute: str) -> tuple[str, ...]:
+    """`[attribute]` for the user; `["People", relation]` or `["People", relation, name]` for others."""
+    if entity == "user":
+        return (_humanize(attribute),)
+    rel, name = split_entity(entity)
+    return ("People", _humanize(rel), *((_humanize(name),) if name else ()))

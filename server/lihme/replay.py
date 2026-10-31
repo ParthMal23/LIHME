@@ -8,7 +8,8 @@ from functools import partial
 from pathlib import Path
 
 from lihme.runs import finish_run, start_run
-from lihme.canonical import canonicalize_attribute, canonicalize_entity, content_words, normalize_fact_value
+from lihme.canonical import (canonicalize_attribute, canonicalize_entity, content_words, normalize_fact_value,
+                             split_entity)
 from lihme.seed import TURN_GAP, _utc
 from lihme.store.db import connect, transaction
 from lihme.store.turns import append_turn
@@ -40,7 +41,8 @@ class ReplayReport:
 
 def triple(entity: str, attribute: str, value: str, value_type: str | None) -> Triple:
     attr = canonicalize_attribute(attribute)
-    return canonicalize_entity(entity), attr, normalize_fact_value(value, value_type, attr)
+    # the key is keyed by relation (`friend`); a stored person key (`friend:kabir`) scores by its relation
+    return split_entity(canonicalize_entity(entity))[0], attr, normalize_fact_value(value, value_type, attr)
 
 
 def _fmt(t: Triple) -> str:

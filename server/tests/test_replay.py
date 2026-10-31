@@ -44,3 +44,8 @@ def test_values_match_rules():
     assert not values_match("8.1", "8.4")
     assert values_match("2004-08-12", "12 August 2004")  # dates normalised
     assert not values_match("Pune", "Indore")
+
+
+def test_person_key_scores_by_relation():
+    key = [{"entity": "friend", "attribute": "name", "value": "Kabir", "status": "active"}]
+    assert match_facts(key, [("friend:kabir", "name", "kabir", "text")]).matched == 1
