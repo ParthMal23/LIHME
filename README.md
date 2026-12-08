@@ -1,59 +1,103 @@
 # LIHME
 
-Local-first, hierarchical long-term memory for LLM agents.
+Local-first long-term memory for LLM chat, running entirely on a CPU.
 
-LIHME gives a locally hosted model (no API, no GPU) persistent recall across sessions. Facts are extracted from conversation in the background, stored in a four-level tree, and retrieved by routing a query down that tree.
-
-![System overview](docs/images/fig1_1_overview.png)
+LIHME is a small server that sits between any chat app and a local model. It speaks the OpenAI and Ollama chat APIs, so existing clients work unchanged. While you chat, it recalls what it knows about you. While you are idle, it reads the conversation in the background and turns it into durable facts. No cloud, no API keys, no GPU.
 
 ## How it works
 
-**Write path** (background, one job at a time)
+```mermaid
+flowchart LR
+    client["Chat app<br/>(OpenAI or Ollama API)"] --> api["LIHME server<br/>127.0.0.1:11435"]
+    api --> prompt["Prompt builder<br/>profile, history, recall"]
+    prompt --> gate["Runtime gate<br/>chat always first"]
+    gate --> model["llama.cpp<br/>Qwen2.5-7B on CPU"]
+    api --> sessions["Session log<br/>new turns only"]
+    prompt --> recall["Hybrid recall<br/>FTS5 + sqlite-vec"]
+    sessions --> store[("SQLite store")]
+    recall --> store
+    worker["Idle consolidation<br/>extract, reconcile, profile"] --> store
+    worker -. "only when idle" .-> gate
+```
 
-1. A memory gate decides whether a message is worth remembering. Regex rules handle clear cases; the LLM is asked only about borderline ones.
-2. The extractor asks the LLM for facts as JSON, each with a domain, category, trace and canonical `entity / attribute / value` metadata.
-3. Single-valued attributes (age, CGPA, a person's name) replace their previous value instead of piling up duplicates.
-4. The fact is inserted as an episode, and the summaries and embeddings of its ancestors are rebuilt.
+**Chat path**
 
-**Read path** (`search_memory` tool)
+1. A request arrives on `/v1/chat/completions` or `/api/chat`. New turns are logged; repeated history is recognised and not stored twice.
+2. The prompt is assembled in a fixed order: a stable profile of the user, then the conversation, then a short recall block of relevant facts, then the latest message. Keeping the profile and history first lets llama.cpp reuse its cached work between messages.
+3. Recall combines keyword search (SQLite FTS5 with stemming) and vector search (sqlite-vec over nomic-embed-text embeddings).
 
-1. Abbreviations are expanded (`cgpa`, `bday`, `uni`, ...), keeping the original query.
-2. Domains, categories and traces are ranked by exact distance; a small beam of branches is kept at each level.
-3. Episodes are scored by relevance, importance and recency.
-4. Low-confidence results trigger a wider beam, then keyword search, then a flat search over all episodes.
+**Background path (consolidation)**
 
-![H-MEM tree](docs/images/fig2_1_hmem_tree.png)
+1. After a period of inactivity, a worker reads the new turns. A rule-based filter skips small talk.
+2. The model extracts candidate facts from each user message, with the previous exchange as read-only context. The model decides what is worth remembering and how to label it. It is shown the labels already used in this user's memory, so the vocabulary stays consistent without a hard-coded list.
+3. Every candidate must be grounded in the user's own words. Invented values and placeholders are dropped and logged.
+4. Reconciliation compares each candidate with existing facts about the same person. The model decides whether it is new, a change, or a repeat, and statements like "not anymore" retire the old fact. History is kept: facts are superseded or retired, never deleted. Facts the user edited by hand are never overwritten; conflicts become suggestions.
+5. A token-budgeted profile is rebuilt from the most important facts.
 
-The tree follows the H-MEM layering (Domain, Category, Memory Trace, Episode) from [Sun & Zeng, 2025](https://arxiv.org/abs/2507.22925).
+**Built for a laptop**
+
+- Chat always wins. Background work stops within a moment when a message arrives, and the conversation's cached state is restored afterwards, so the model does not re-read the whole chat.
+- Runs are resumable. Candidates are stored before they are applied, the database is backed up before each run, and transient failures are retried on the next idle period.
+- Text in any script is handled, and long pastes are split to fit the model's context.
 
 ## Stack
 
 | Layer | Tech |
 |---|---|
-| Models | Ollama: `qwen2.5:7b` (chat, extraction), `nomic-embed-text` (embeddings) |
-| Agent | LangGraph, LangChain tool calling |
-| API | FastAPI |
-| Storage | SQLite (WAL) + sqlite-vec |
-| UI | React, Vite, Tailwind, React Flow |
+| Models | Qwen2.5-7B-Instruct (Q4_K_M) via llama-cpp-python; nomic-embed-text v1.5 for embeddings; Ollama as an optional runtime |
+| Server | Python 3.11, FastAPI |
+| Storage | SQLite (WAL), FTS5, sqlite-vec |
+| Tests | pytest, with a fake runtime for fast tests and real-model tests marked `slow` |
 
-## v2 in progress
-
-LIHME v2 is a local memory server for CPU-only LLMs that speaks the OpenAI and Ollama chat APIs. The v1 backend described below was removed; the old frontend now lives in `inspector/` and will not build until it is ported.
+## Quick start
 
 ```bash
-pip install -e "server[llamacpp]"
-lihme fetch-models
-lihme seed --direct      # load the fictional sample profile
-lihme serve              # http://127.0.0.1:11435
+cd server
+pip install -e ".[llamacpp]"
+lihme fetch-models        # downloads the chat and embedding models (about 4.8 GB)
+lihme serve               # http://127.0.0.1:11435
 ```
 
-Question eval results (22/25 with the 3B model, recall p95 under 30 ms) are in [docs/eval.md](docs/eval.md).
+Point any OpenAI- or Ollama-compatible client at `http://127.0.0.1:11435`.
 
-Endpoints: `/v1/chat/completions`, `/v1/models`, `/api/chat`, `/api/generate`, `/api/tags`, `/health`.
+Endpoints: `/v1/chat/completions`, `/v1/models`, `/api/chat`, `/api/generate`, `/api/tags`, `/api/version`, `/health`.
 
-## Docs
+Other commands:
 
-- [Architecture](docs/architecture.md)
-- [Retrieval redesign plan](docs/retrieval-redesign-plan.md)
-- [Codebase assessment](docs/ground-reality.md)
-- [Issue log](docs/issues-and-fixes.md)
+| Command | What it does |
+|---|---|
+| `lihme seed --direct` | Load a fictional sample profile |
+| `lihme seed --replay` | Replay the sample conversations through consolidation and score the result |
+| `lihme consolidate` | Run consolidation once, now |
+| `lihme monitor` | Live web page for a running replay: progress, facts, activity and the memory tree |
+| `lihme bench` | Measure prefill and generation speed on this machine |
+| `lihme backup` / `restore` / `export` / `import` | Manage the memory database |
+
+Settings live in `~/.lihme/config.toml`; see [server/lihme.example.toml](server/lihme.example.toml).
+
+## Tests
+
+```bash
+cd server
+pip install -e ".[llamacpp,dev]"
+pytest -m "not slow"      # fast suite, no model needed
+pytest -m slow            # real-model and end-to-end scenario tests
+```
+
+## Work in progress
+
+LIHME is under active development. Current focus:
+
+- Improving the accuracy of fact extraction and reconciliation
+- A self-organising memory tree that groups facts by meaning and tidies itself while idle
+- Complete deletion when the user asks to forget something
+- Caching the profile's model state so replies start faster
+- An MCP server and a browser-based memory inspector
+
+## Design
+
+- [v2 design](docs/superpowers/specs/2026-10-25-lihme-v2-design.md)
+- [Build plan](docs/superpowers/plans/2026-10-25-lihme-v2.md)
+- [Performance notes](docs/perf.md)
+
+The first version of LIHME (a LangGraph agent with a four-level H-MEM tree, after [Sun & Zeng, 2025](https://arxiv.org/abs/2507.22925)) is preserved in the git history.

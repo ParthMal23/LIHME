@@ -18,4 +18,4 @@ backups_keep = 10
 kv_cache_keep = 3
 redact_sources_on_delete = true
 ollama_url = "http://localhost:11434"
-ollama_model = "qwen2.5:3b"
+ollama_model = "qwen2.5:7b"
